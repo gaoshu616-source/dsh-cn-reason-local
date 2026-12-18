@@ -1,0 +1,29 @@
+# dependencies / runtimes
+node_modules/
+.pnpm-store/
+
+# logs and local artifacts
+*.log
+pnpm-debug.log*
+npm-debug.log*
+yarn-error.log*
+coverage/
+.nyc_output/
+tmp/
+*.tmp
+*.tgz
+*.tar.gz
+
+# local environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# editors / OS
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

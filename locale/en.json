@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Chinese Reasoning · Local Models",
+    "description": "Translates expanded reasoning into Simplified Chinese with local small models (LM Studio / Ollama). Reorder local models, add optional DSH online models (credentials managed by DSH), and opt in to web-assisted retrieval from the settings page. Original text stays one click away; the session and model input are unchanged."
+  }
+}

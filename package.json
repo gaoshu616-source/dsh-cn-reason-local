@@ -1,0 +1,67 @@
+{
+  "name": "dsh-cn-reason-local",
+  "version": "0.2.0",
+  "private": true,
+  "description": "思考过程中文翻译：展开的思考内容自动翻译成简体中文显示，原文随时可看；可在插件设置中选择并排序翻译模型（本地或 DSH 在线提供方），并可开启联网辅助检索。Session 与模型输入保持不变。",
+  "author": "gaoshu616-source",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gaoshu616-source/dsh-cn-reason-local.git"
+  },
+  "homepage": "https://github.com/gaoshu616-source/dsh-cn-reason-local#readme",
+  "bugs": {
+    "url": "https://github.com/gaoshu616-source/dsh-cn-reason-local/issues"
+  },
+  "type": "module",
+  "main": "./host/index.js",
+  "icon": "./icon.svg",
+  "exports": {
+    ".": "./host/index.js",
+    "./client": "./client/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "host",
+    "client",
+    "locale",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "README-host.md",
+    "README-client.md",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node host/selftest.mjs && node --test --test-force-exit host/settings.test.mjs host/retrieval.test.mjs client/test/client-core.test.cjs && node client/test/live-settings-smoke.mjs",
+    "test:live": "node client/test/live-host-smoke.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "reasoning",
+    "chinese",
+    "local-model",
+    "ollama",
+    "lmstudio"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Node 24 tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Syntax check
+        run: |
+          node --check host/index.js
+          node --check host/retrieval.js
+          node --check client/client.js
+          node --check client/test/client-core.test.cjs
+          node --check client/test/live-settings-smoke.mjs
+
+      # host/selftest.mjs covers pure functions, mock upstreams and the HTTP
+      # handler. Its two REAL local-service checks skip themselves when LM Studio
+      # and Ollama are not running, so the suite is safe in CI.
+      - name: Host self-test
+        run: node host/selftest.mjs
+
+      - name: Host settings, retrieval and Client core tests
+        run: node --test --test-force-exit host/settings.test.mjs host/retrieval.test.mjs client/test/client-core.test.cjs
+
+      # Uses a temporary loopback server with mocked discovery/config editor and
+      # requires no local model service, DSH install or external network.
+      - name: Settings live smoke
+        run: node client/test/live-settings-smoke.mjs
+
+      # client/test/live-host-smoke.mjs is intentionally NOT run in CI: it needs
+      # a real local Ollama/LM Studio service. Run it manually:
+      #   node client/test/live-host-smoke.mjs   (or: npm run test:live)

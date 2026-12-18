@@ -1,0 +1,16 @@
+# dsh-cn-reason-local —— 中文思考 + 本地小模型（可选 DSH 在线模型与联网检索）
+#
+# 安装（任选其一；把 <plugin-dir> 换成此目录的绝对路径，<profile> 换成目标 profile，例如 desktop 或 web）：
+#   1) DSH 侧栏 Plugins（插件）→ 添加插件：填写本目录的绝对路径、本仓库的 Git 地址或发布包。
+#   2) DSH 自带 CLI（Desktop 请使用应用自带的 dsh CLI）：
+#        dsh plugin --profile <profile> add link:<plugin-dir>
+#        dsh plugin --profile <profile> add <git-url>
+#   安装成功后 DSH 会自动把 dsh-cn-reason-local 加入 dsh.profile.bundles。
+#
+# 本文件只负责插入插件行；Config 字段、默认值与设置页说明见 README.md / README-host.md。
+# 省略 config 时使用内置默认值（仅本机 LM Studio 12B → Ollama qwen3.5:0.8b，webAssist=false）。
+# 设置页保存会通过 DSH 的 configEditor 把 { routes, webAssist } 写回 profile 的 cordis.patch.yml
+# 中同 id 的 config 覆盖项；也可以手工追加同 id 的覆盖项（完整替换 config）。
+- insert:
+    - id: cn-reason-local
+      name: dsh-cn-reason-local
