@@ -219,6 +219,36 @@ Content-Type: application/json
 - **没有隐藏回退**：路由数组顺序即尝试顺序；没有“本地失败自动改在线”或“在线失败自动改本地”。失败到全部路由即 502。
 - 当前翻译目标固定为**简体中文**（接受 `zh`/`zh-CN`/`zh-Hans`/`zh-Hans-CN`；其他返回 400）。
 
+### 将某个模型固定到指定显卡（可选，多 Ollama 实例）
+
+Ollama 没有“按模型选择 GPU”的参数：GPU 可见性是**每个 Ollama 服务进程**级别的。若想让翻译模型独占某块显卡、而主模型使用另一块显卡，可以为该路由单独启动一个 Ollama 服务（不同端口），并在 profile 中只让该路由指向它。这样无需改动主 Ollama 服务，也不需要代理或第三方组件。
+
+示例（Windows/PowerShell；把 Vulkan 设备 1 对应的显卡留给翻译模型，监听 `127.0.0.1:11435`；主 Ollama 继续在 11434）：
+
+```powershell
+$env:OLLAMA_HOST = '127.0.0.1:11435'
+$env:OLLAMA_MODELS = "$env:USERPROFILE\.ollama\models"  # 与主服务共享模型目录
+$env:OLLAMA_VULKAN = '1'
+$env:OLLAMA_LLM_LIBRARY = 'vulkan'
+$env:GGML_VK_VISIBLE_DEVICES = '1'   # Vulkan 设备编号；先用日志确认对应关系
+$env:OLLAMA_KEEP_ALIVE = '-1'        # 可选：首次加载后常驻显存
+ollama serve
+```
+
+- 启动日志中的 `inference compute` / `using device` 行应只出现目标显卡；`GET http://127.0.0.1:11435/api/ps` 可确认模型加载。Vulkan 编号在不同驱动/设备枚举下可能变化，如果不确定，先不设 `GGML_VK_VISIBLE_DEVICES` 启动一次，查看日志里 `VulkanN` 与显卡名的对应关系。
+- 其他后端：NVIDIA 用 `CUDA_VISIBLE_DEVICES`，AMD ROCm 用 `ROCR_VISIBLE_DEVICES`（参见 [Ollama 硬件支持](https://docs.ollama.com/gpu)）。本插件只要求该路由的 `baseURL` 是 loopback。
+- 在 profile 的 `routes` 中让对应模型指向 11435（自定义端点在 profile patch 中配置；设置页主要发现 1234/11434 与已配置端点的模型）：
+
+```yaml
+- provider: ollama
+  api: ollama
+  baseURL: http://127.0.0.1:11435
+  model: index-translate:9b
+  timeoutMs: 30000
+```
+
+- 使用同一 `OLLAMA_MODELS` 时，两个 Ollama 服务可共享模型库但各自加载独立实例；只有指向 11435 的路由会走这块显卡。若专用服务未启动，该路由会按正常失败链升级到下一条。
+
 ## 配置
 
 所有可调项都有代码默认值；插件包 `cordis.patch.yml` 只插入插件行，不写 `config`。两种配置方式：
