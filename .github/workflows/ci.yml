@@ -14,7 +14,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        # v6.0.3+ is required for SHA-256 Git repositories (this repo uses SHA-256).
+        uses: actions/checkout@v6.0.3
 
       - name: Set up Node 24
         uses: actions/setup-node@v4
