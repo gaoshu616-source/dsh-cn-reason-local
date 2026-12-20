@@ -6,7 +6,7 @@
 
 - 仓库：[gaoshu616-source/dsh-cn-reason-local](https://github.com/gaoshu616-source/dsh-cn-reason-local)
 - 适用：DeepSeek Harness **0.2.1-rc.5**（Desktop / Web profile，实测环境；其他版本需自行验证兼容性）
-- 版本：[0.2.0](CHANGELOG.md)；`private: true`，通过 Git 源或本地 link 安装，不发布到 npm
+- 版本：[0.2.1](CHANGELOG.md)；`private: true`，通过 Git 源或本地 link 安装，不发布到 npm
 - 默认翻译链：**LM Studio `gemma-4-12b-it-qat` → Ollama `qwen3.5:0.8b`**（仅本机 loopback）
 - 可选：DSH 已配置的 provider/model；联网辅助检索 `webAssist`（默认 `false`）
 - 目标语言：固定**简体中文**（`zh-CN`）；不提供语种选择
@@ -20,7 +20,7 @@
 
 - 展开思考时检测文本；主要为非中文（外文单位严格多于汉字，且至少 2 个单位）才翻译，中文思考不出现工具栏、不发请求。
 - 按空行分段、长段切到约 1500 UTF-16 字符；流式时只翻译**已完成**的段落/前缀，未完成尾段保留原文。
-- 显示中文译文，保留“查看原文 / 查看译文”；失败时显示原文、提示失败并给“重试”，**不自动重试**。
+- 显示中文译文，保留“查看原文 / 查看译文”；某个分片失败时**只让该分片保留原文**，其余分片继续翻译并保留译文；工具栏提示失败并给“重试”，**不自动重试**。
 - 译文复用 DSH 官方 `conversation.chat.reasoning.content` Markdown Factory，保留代码块等格式。
 - Provider 设置页：添加/移除/上移/下移本地模型（LM Studio / Ollama 自动发现）与 DSH 提供方模型；切换全局联网辅助检索；保存/重新载入。保存通过 DSH `configEditor` 写回 profile 的 `cordis.patch.yml`。
 - 只改**显示**：不写 Session、不改模型请求、不改主对话模型、不改 system prompt。
@@ -211,7 +211,8 @@ Content-Type: application/json
 | 2 | local | Ollama `qwen3.5:0.8b` | `http://127.0.0.1:11434/api/chat`，`think: false` | 15 s |
 
 - 只有**探测失败/连接失败/超时/非 2xx/坏 JSON/空内容/`<think>` 标签/截断/明显未翻译**等才升级到下一条；同一条路由不重试。
-- 整条链默认总预算 `totalTimeoutMs = 40000`；Client 单请求超时 **70 s**。本地路由先做短探测（默认 1.2 s，负/正结果缓存 8 s），服务未启动时快速失败，不会白等 15 s。
+- 整条链默认总预算 `totalTimeoutMs = 40000`；Client 单请求超时 **90 s**。本地路由先做短探测（默认 1.2 s，负/正结果缓存 8 s），服务未启动时快速失败，不会白等 15 s。
+- 同一页面的多个思考正文共享一个客户端翻译队列：请求逐个发送，避免多个展开 body 同时在慢速本地 Ollama 里排队，导致每个请求都撞上 Host 的单路由/总预算超时；某个请求失败不会阻塞队列后续请求。
 - **为什么不用 27B 做自动兜底**：本机实测 27B 冷加载约 44 s，热态约 2.2 s；放进默认链会让“小模型翻译”变慢并轻易超预算。它只作为用户显式配置的可选路由（且默认 40 s 预算下冷态基本会超时）。
 - **为什么不需要 DSH 的 LM Studio/Ollama 凭据**：本地路由由 Host 直连本机 HTTP 端点。LM Studio 使用占位 `Authorization: Bearer lm-studio`；不读取 `LMSTUDIO_API_KEY` / `OLLAMA_API_KEY`。
 - LM Studio 的 OpenAI 兼容端点默认开启思考，只有 `reasoning_effort: "none"` 能关闭（`think:false` 无效）；Ollama 使用原生 `/api/chat` + `think:false`。
@@ -264,7 +265,7 @@ ollama serve
 | `routes` | 默认 2 条本地路由 | 有序路由数组；local 需 `api`+`baseURL`+`model`（loopback），dsh 需 `provider`+`model` |
 | `webAssist` | `false` | 全局联网辅助检索开关（设置页可编辑） |
 | `timeoutMs` | `15000` | local 路由默认单路由超时；DSH 路由默认固定 30000 |
-| `totalTimeoutMs` | `40000` | 整条链总预算（不含检索阶段最多 8 s）；默认最坏约 48 s < Client 70 s |
+| `totalTimeoutMs` | `40000` | 整条链总预算（不含检索阶段最多 8 s）；默认最坏约 48 s < Client 90 s |
 | `maxOutputTokens` | `4096` | 单次输出 token 上限（路由可覆盖） |
 | `temperature` | `0.1` | 采样温度 |
 | `numCtx` | `8192` | Ollama `num_ctx`（local 路由可覆盖） |
@@ -320,7 +321,7 @@ ollama serve
       - { kind: dsh, provider: deepseek-account, model: deepseek-flash }
 ```
 
-**可选：把 27B 作为最后兜底**（冷加载约 44 s；默认 40 s 总预算下冷态基本会超时；仅在已预热并接受更慢响应时使用；如调大 `totalTimeoutMs`，需保留余量：`totalTimeoutMs + 8 s（检索最坏）+ 余量 < 70 s`）：
+**可选：把 27B 作为最后兜底**（冷加载约 44 s；默认 40 s 总预算下冷态基本会超时；仅在已预热并接受更慢响应时使用；如调大 `totalTimeoutMs`，需保留余量：`totalTimeoutMs + 8 s（检索最坏）+ 余量 < 90 s`）：
 
 ```yaml
 - id: cn-reason-local
@@ -428,13 +429,13 @@ try { Invoke-WebRequest -UseBasicParsing -Uri '<DSH Web 地址>/cn-reason-local/
 | Host 自测 | `node host/selftest.mjs` | **27 passed / 0 failed / 0 skipped**（约 2–4.5 s，随本地模型冷/热状态波动；本次 LM Studio 未运行，真实链路命中 Ollama `qwen3.5:0.8b`；强制 LM Studio 停机降级也通过） |
 | Host 设置/DSH/webAssist | `node --test host/settings.test.mjs` | **9 passed / 0 failed** |
 | Host 检索纯函数 | `node --test host/retrieval.test.mjs` | **43 passed / 0 failed** |
-| Client 纯逻辑 + 设置 UI harness | `node --test client/test/client-core.test.cjs` | **63 passed / 0 failed** |
+| Client 纯逻辑 + 设置 UI harness | `node --test client/test/client-core.test.cjs` | **64 passed / 0 failed** |
 | 设置链路冒烟（真实 Host handler） | `node client/test/live-settings-smoke.mjs` | **7/7 PASS** |
 | 可选：真实 Host translate + Client 冒烟 | `node client/test/live-host-smoke.mjs` | 通过（本机 Ollama 可达；需要本地模型服务） |
 
 - 也可用 `npm test`（或 `pnpm test`；等价于前 5 项）；`npm run test:live`（或 `pnpm run test:live`）运行 `live-host-smoke.mjs`。
 - `.github/workflows/ci.yml` 使用 Node 24，运行语法检查、`host/selftest.mjs`、`host/settings.test.mjs` + `host/retrieval.test.mjs` + `client/test/client-core.test.cjs`（`--test-force-exit`）与 `live-settings-smoke.mjs`；**不包含** `live-host-smoke.mjs`（需要真实 Ollama/LM Studio）。`selftest.mjs` 中的 REAL 本地服务用例在服务不可达时自动 skip，因此可在 CI 安全运行。
-- 覆盖摘要：Host 自测覆盖认证/方法/内容类型、请求体与文本上限、探测/缓存/失败升级、think/未翻译/截断/坏 JSON/超大响应、502 脱敏、单路由超时、整链预算、客户端断开取消、loopback 配置与 `enabled:false`；`settings.test.mjs` 覆盖默认 `webAssist=false`、本地/DSH 路由归一化、设置保存、DSH 路由（最低 reasoning、system+user、错误升级、内联 think、截断）、`sessionId` 校验、webAssist（live agent initiator、关闭/失败回退）、settings HTTP 形状/校验/持久化/认证/无 configEditor；`retrieval.test.mjs` 覆盖查询提取与不可信上下文的上限、注入处理、空结果；Client 测试覆盖模块契约、分片/语言判定、传输/错误映射、控制器、设置纯逻辑/传输/保存恢复/UI 能力警告等。
+- 覆盖摘要：Host 自测覆盖认证/方法/内容类型、请求体与文本上限、探测/缓存/失败升级、think/未翻译/截断/坏 JSON/超大响应、502 脱敏、单路由超时、整链预算、客户端断开取消、loopback 配置与 `enabled:false`；`settings.test.mjs` 覆盖默认 `webAssist=false`、本地/DSH 路由归一化、设置保存、DSH 路由（最低 reasoning、system+user、错误升级、内联 think、截断）、`sessionId` 校验、webAssist（live agent initiator、关闭/失败回退）、settings HTTP 形状/校验/持久化/认证/无 configEditor；`retrieval.test.mjs` 覆盖查询提取与不可信上下文的上限、注入处理、空结果；Client 测试覆盖模块契约、分片/语言判定、传输/错误映射、控制器（单分片失败后继续翻译、局部原文、手动重试、排队）、设置纯逻辑/传输/保存恢复/UI 能力警告等。
 
 ### 真实 DSH Web 测试 profile 验证（2026-12-18）
 
@@ -458,7 +459,7 @@ try { Invoke-WebRequest -UseBasicParsing -Uri '<DSH Web 地址>/cn-reason-local/
 
 - **目标语种固定简体中文**：没有目标语种选择 UI；`targetLanguage` 仅接受简体中文别名，其他返回 400。
 - **默认链与当前机器不同**：代码默认 LM Studio 12B → Ollama 0.8B；本机通过 profile 覆盖加入 `index-translate:9b`。换机器默认没有 9B。
-- **译文不等于无损**：小模型可能漏译、第三人称化或轻微改动 Markdown/术语；0.8B 质量明显低于 12B/27B；9B 更倾向把 `multipart`、`body limit`、`network error` 等英文技术词译成中文。原文一键可看，失败显示原文。
+- **译文不等于无损**：小模型可能漏译、第三人称化或轻微改动 Markdown/术语；0.8B 质量明显低于 12B/27B；9B 更倾向把 `multipart`、`body limit`、`network error` 等英文技术词译成中文。原文一键可看；失败的分片保留原文。
 - **折叠预览不翻译**：只替换展开后的正文。
 - **不持久缓存**：折叠/刷新/重新展开会重新请求；只有当前展开实例的挂载期缓存。
 - **流式混合期**：模型仍在生成时，未完成尾段与尚未翻译的段落显示原文；长思考的翻译会落后于原文增长。
@@ -470,7 +471,7 @@ try { Invoke-WebRequest -UseBasicParsing -Uri '<DSH Web 地址>/cn-reason-local/
 - **真实外部 provider / 真实搜索未 E2E 验证**：见“尚未实测”；provider 的 system/developer role 兼容性因实现而异。
 - **`webAssist` 依赖 DSH 搜索提供方**：未配置/无凭据/搜索失败时 `used=false`；账号型提供方依赖 live 会话 agent（历史会话可能失败）；搜索会发送短查询，可能含技术细节；参考块对提示注入只是缓解。
 - **设置页编辑范围有限**：只编辑 `routes` 顺序与 `webAssist`；`totalTimeoutMs`、单路由参数、`probe`、`systemPrompt` 仍在 profile patch 中配置；能力缺失时（`web`/`llm`/`configEditor`）页面会禁用相应操作。
-- **并发**：每个展开的思考 body 独立串行翻译；多个历史 body 同时展开会并发请求 Host/模型；未做全局并发限制。
+- **并发**：每个展开的思考 body 内部分片串行；同一页面的多个展开 body 也通过客户端队列逐个请求 Host/模型（避免慢速本地模型排队超时）；不同浏览器页面/标签之间不共享该队列，Host 本身没有全局并发限制。
 - **DSH 内部 API 依赖**：使用 `ctx.webServer.register`、`ctx.connection.requestRejection`、`ctx.slots`/`ctx.locale`、`plugins.bundle.config`、`ctx.llm`、`ctx.web.search`、`ctx.agents`、`ctx.configEditor`、`conversation.chat.reasoning.body` slot 与 `conversation.chat.reasoning.content` Factory；DSH 版本升级可能需适配。包内无 `engines`/peer 约束。
 - **未在 Linux/macOS 实测**：Host 使用标准 WHATWG/Node 全局对象，不依赖 Windows 专有 API；实测环境为 Windows + Node v24.21.0。CI 在 `ubuntu-latest` 上运行非真实服务测试。
 - **分发**：`private: true`，不发布 npm；无自动更新机制；通过 Git 源或本地 link 安装。
@@ -521,7 +522,7 @@ npm run test:live
 
 ```text
 dsh-cn-reason-local/
-├─ package.json              # Bundle/Client 元数据、exports、测试脚本（version 0.2.0；private: true）
+├─ package.json              # Bundle/Client 元数据、exports、测试脚本（version 0.2.1；private: true）
 ├─ cordis.patch.yml          # 插入 cn-reason-local 行（name=dsh-cn-reason-local）
 ├─ host/index.js             # Host 路由、设置 API、local/dsh 路由链、探测/超时、webAssist
 ├─ host/retrieval.js         # 纯函数：查询提取 + 不可信参考资料上下文
@@ -529,7 +530,7 @@ dsh-cn-reason-local/
 ├─ host/settings.test.mjs    # 设置/DSH/webAssist/sessionId 测试（9 项）
 ├─ host/retrieval.test.mjs   # 检索纯函数测试（43 项）
 ├─ client/client.js          # 思考正文 slot、分片、同源请求、设置页、视图/重试
-├─ client/test/client-core.test.cjs        # Client 纯逻辑 + 设置 UI harness（63 项）
+├─ client/test/client-core.test.cjs        # Client 纯逻辑 + 设置 UI harness（64 项）
 ├─ client/test/live-settings-smoke.mjs     # 真实 Host settings handler 冒烟（7 项）
 ├─ client/test/live-host-smoke.mjs         # 可选真实 Host translate 冒烟（需本地模型）
 ├─ locale/{zh,en}.json       # 插件管理页标题/描述
@@ -560,6 +561,7 @@ dsh-cn-reason-local/
 - **Settings entry**: **Plugins → 中文思考 · 本地小模型 → 思考过程翻译设置** (English UI: **Plugins → Chinese Reasoning · Local Models → Reasoning translation settings**).
 - **API**: `POST /cn-reason-local/translate` with `{text, targetLanguage?, sessionId?}` → `{ok, text, provider, model, elapsedMs, webAssist}`; optional `sessionId` only binds live-session DSH agent context for account-backed web search. `GET/POST /cn-reason-local/settings` reads `{config, available, capabilities}` and saves only `{routes, webAssist}` through DSH's `configEditor` into the profile patch.
 - **Install**: DSH Plugins page (Git URL or local absolute path) or `dsh plugin --profile <profile> add link:<plugin-dir>` / `<git-url>`; use the bundled DSH CLI for the `desktop` profile. Refresh the page after installing; Host code changes need a restart.
-- **Verification**: `npm test` / `pnpm test` (host selftest 27, settings tests 9, retrieval tests 43, client core tests 63, live settings smoke 7/7); `npm run test:live` / `pnpm run test:live` is optional and needs a local model service. Real DSH Web test profile: settings page rendered/added/reordered/toggled/saved and persisted; DSH provider route verified against a local OpenAI-compatible mock; actual external online providers were **not** called; real DSH web search was **not** exercised (missing `DEEPSEEK_API_KEY`); Desktop `dsh-app://app` was not directly E2E-tested.
+- **Failure handling**: a failed fragment keeps its original text while already-translated and later fragments stay translated; manual "Retry" re-requests only the missing fragments. Requests within one page are queued one at a time so a slow local model does not cause queue-induced Host timeouts.
+- **Verification**: `npm test` / `pnpm test` (host selftest 27, settings tests 9, retrieval tests 43, client core tests 64, live settings smoke 7/7); `npm run test:live` / `pnpm run test:live` is optional and needs a local model service. Real DSH Web test profile: settings page rendered/added/reordered/toggled/saved and persisted; DSH provider route verified against a local OpenAI-compatible mock; actual external online providers were **not** called; real DSH web search was **not** exercised (missing `DEEPSEEK_API_KEY`); Desktop `dsh-app://app` was not directly E2E-tested.
 - **Known limits**: real external providers and real DSH search are not E2E-verified; provider system/developer-role compatibility varies; local DSH providers `ollama`/`lmstudio` are filtered from the DSH list (use local routes); settings page edits only routes and `webAssist` (timeouts, probe, prompt remain in the profile patch); `qwen3.8:27b` is opt-in only (cold load ~44 s).
 - **License**: MIT (see [LICENSE](LICENSE)); package is `private: true` and installed from source/local link, not npm.

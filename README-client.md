@@ -8,7 +8,7 @@
 | 文件 | 作用 |
 |---|---|
 | `client/client.js` | 浏览器端插件模块：`window.__ModuleLoader__.load({ id, factory })`；locale 字典、样式、思考正文 slot、设置页 slot、语言判定、分片、同源 Host 请求、失败/重试/取消、设置读写与 HMR 恢复。 |
-| `client/test/client-core.test.cjs` | Node 纯逻辑 + 轻量 React harness 测试（**63 项**）：模块契约、语言判定、分片与流式、结果校验、Host 请求（含可选 `sessionId`）、控制器、`apply` 注册、样式、locale、设置纯逻辑/传输/UI（含能力警告、保存恢复）。不联网、不需要安装 DSH。 |
+| `client/test/client-core.test.cjs` | Node 纯逻辑 + 轻量 React harness 测试（**64 项**）：模块契约、语言判定、分片与流式、结果校验、Host 请求（含可选 `sessionId`）、控制器（局部失败/继续/重试/队列）、`apply` 注册、样式、locale、设置纯逻辑/传输/UI（含能力警告、保存恢复）。不联网、不需要安装 DSH。 |
 | `client/test/live-settings-smoke.mjs` | 真实 Host settings handler + 真实 Client 设置传输/恢复逻辑的冒烟（**7 项 PASS**）：临时 loopback 服务 + mock connection/configEditor/discovery；不需要本地模型、不改 profile。 |
 | `client/test/live-host-smoke.mjs` | 可选真实链路冒烟：在临时 loopback 服务上挂真实 `host/index.js` translate handler，`client.js` 发真实同源 POST；需要本机至少一个本地模型服务（Ollama/LM Studio）。不在 CI 中运行。 |
 | `README-client.md` | 本文件。 |
@@ -33,7 +33,7 @@
 ```
 
 - **浏览器只发同源相对路径请求**（`/cn-reason-local/translate`、`/cn-reason-local/settings`）；不写 host/port，不带任何自定义鉴权头，`credentials: "same-origin"`、`redirect: "error"`、`cache: "no-store"`。桌面 `dsh-app://app` 经协议转发时同样带会话 cookie。
-- **Client 不做模型降级**：路由顺序、探测、单路由超时、总预算、失败升级全部由 Host 负责；Client 一次分片只发一个请求，收到 502 就失败显示原文，不自动重试。
+- **Client 不做模型降级**：路由顺序、探测、单路由超时、总预算、失败升级全部由 Host 负责；Client 一次分片只发一个请求，收到 502 只把该分片标记失败并保留原文，继续其余分片，不自动重试。同一页面的多个翻译请求经模块级队列串行发送。
 - **默认不出网**：源码中没有模型端点；默认配置下 Host 只访问 loopback。只有用户显式添加 DSH 路由或开启 `webAssist` 时，数据才会交给对应的 DSH provider / 搜索提供方。
 - **只影响展示**：不注入 Session/远程写入服务，不读取或改写 Session 记录，不向模型上下文写入内容，不替换折叠状态的思考预览。
 - **设置页只读写设置**：不显示、不发送 API Key；DSH 凭据由 DSH 管理；设置保存由 Host 完成，Client 只 POST `{routes, webAssist}`。
@@ -100,7 +100,7 @@ ctx.slots.inject("plugins.bundle.config", () =>
 | `SETTINGS_ENDPOINT` | `"/cn-reason-local/settings"` | 同源设置路由 |
 | `SETTINGS_PAGE_SLOT` / `SETTINGS_PAGE_KEY` | `"plugins.bundle.config"` / `"dsh-cn-reason-local"` | 设置页 slot 与 key |
 | `TARGET_LANGUAGE` | `"zh-CN"` | 目前唯一目标语言；不提供语种选择 |
-| `CLIENT_REQUEST_TIMEOUT_MS` | `70000` | 单个翻译分片的客户端安全超时（兜底；Host 默认总预算 40 s + 检索最多 8 s） |
+| `CLIENT_REQUEST_TIMEOUT_MS` | `90000` | 单个翻译分片的客户端安全超时（兜底；Host 默认总预算 40 s + 检索最多 8 s；profile 可调大总预算但需保留余量） |
 | `SETTINGS_REQUEST_TIMEOUT_MS` | `15000` | 设置 GET/POST 的客户端超时 |
 | `SETTINGS_VERIFY_TIMEOUT_MS` | `5000` | 保存后重新 GET 校验的单次超时 |
 | `SETTINGS_VERIFY_DELAYS_MS` | `[0, 300, 900, 1800]` | 保存后/失败后重新 GET 的延迟序列 |
@@ -150,7 +150,7 @@ Cookie: <浏览器/桌面会话 cookie，自动携带>
 - 由 `fetch(endpoint, { method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, targetLanguage, ...(sessionId ? { sessionId } : {}) }), signal })` 发出。
 - **没有** `Authorization`/`Bearer`/自定义头。
 - `text` 由分片保证 ≤1500 UTF-16；Host 上限 8000、请求体 64 KiB。
-- 每个“已完成且非中文为主”的分片发一次请求；一个展开的思考 body 同时最多 1 个在途请求（串行）。
+- 每个“已完成且非中文为主”的分片发一次请求；一个展开的思考 body 内部串行；同一页面的多个展开 body 通过模块级队列逐个发送（同一时刻最多 1 个插件翻译请求在途），避免慢速本地模型排队导致 Host 超时。
 - `sessionId`：可选；trim 后非空才发送；只用于 Host `webAssist` 搜索的 live 会话发起上下文。
 
 **成功（200）**
@@ -166,18 +166,18 @@ Cookie: <浏览器/桌面会话 cookie，自动携带>
 
 | Host 返回 / 情况 | Client 错误码 | UI |
 |---|---|---|
-| `502 {ok:false,error:"TRANSLATION_FAILED"}` | `TRANSLATION_FAILED` | 显示原文 + 失败文案 + 重试 |
+| `502 {ok:false,error:"TRANSLATION_FAILED"}` | `TRANSLATION_FAILED` | 该分片保留原文，其余分片继续；失败文案 + 重试 |
 | `400 BAD_REQUEST` / `413 TEXT_TOO_LONG` / `413 PAYLOAD_TOO_LARGE` / `415 UNSUPPORTED_MEDIA_TYPE` | 对应 `error` 字符串 | 同上 |
 | `401`/`403` 空 body（认证/Origin 栅栏） | `http-401` / `http-403` | 同上 |
 | 其它非 2xx 或无 JSON | `http-<status>` / `network` / `parse` | 同上 |
 | 网络错误/连接被拒绝 | `network` | 同上 |
-| 客户端 70 s 安全超时 | `timeout` | 同上 |
+| 客户端 90 s 安全超时 | `timeout` | 同上 |
 | 200 但 `ok:false` / `text` 非法（空、回显原文、非中文为主） | `TRANSLATION_FAILED` / `invalid-output` | 同上 |
 | 组件卸载/折叠触发 abort | `aborted`（不外显） | 请求被取消 |
 
 **结果校验**（`isValidTranslation`）：清洗（去首尾空白、`<think>...</think>`、整段代码围栏、“译文：/Translation:”前缀）后必须非空、不等于原文、含至少一个汉字、且译文本身不是“非中文为主”；否则 `invalid-output`。这是对 Host 校验的补充防线。
 
-**超时**：客户端 70 s 是整段请求的兜底，不是模型级超时。Host 默认每条 local 路由 15 s、DSH 路由 30 s、全链 40 s、联网检索另最多 8 s；正常情况下 Host 会先返回。Client 不自动重试，也不会在 502 后自行换路由。
+**超时**：客户端 90 s 是整段请求的兜底，不是模型级超时。Host 默认每条 local 路由 15 s、DSH 路由 30 s、全链 40 s、联网检索另最多 8 s；正常情况下 Host 会先返回。若 profile 把总预算/单路由调大（例如慢速 6700 XT 上的 9B），需保证 `totalTimeoutMs + 8 s + 余量 < 90 s`。Client 不自动重试，也不会在 502 后自行换路由；某分片失败后其余分片仍继续。
 
 **为什么不需要 CORS/CSP 额外配置**：请求是同源相对路径，不触发预检；不需要把 loopback 端口加入 `connect-src`；`redirect:"error"` 防止跳转到其它源；样式通过 `<style>` 注入（官方插件同样方式）。
 
@@ -198,9 +198,10 @@ Cookie: <浏览器/桌面会话 cookie，自动携带>
 5. 纯空白分片不请求；分片级再判定一次“主要为非中文”，中文分片保留原文。
 6. 每个展开的 body 一个 `ReasoningTranslation` 控制器：
    - 串行：最多 1 个在途请求；新完成分片排队。
+   - 全页队列：`enqueueTranslation()` 把不同 body 的请求也逐个发送，避免同时挤进只有一个生成槽的本地 Ollama；失败不阻塞后续任务。
    - 缓存：`Map<原文分片, {text, provider, model, elapsedMs}>`；同一分片在一次展开中只翻译一次；仅挂载期存在。
-   - 更新：流式 `text`/`running` 变化时重新分片、`emit` 并继续处理新完成分片。
-   - 失败：置 `failed` 并停止后续分片直到手动 `retry()`；`retry()` 只重试未缓存分片。
+   - 更新：流式 `text`/`running` 变化时重新分片、`emit` 并继续处理新完成分片（即使之前有失败分片）。
+   - 失败：该分片保留原文并记入 `skipped`，继续后续分片；`failed/errorCode` 保留到手动 `retry()`、失败分片被新文本替换或成功。`retry()` 只重试未缓存分片（包括失败分片）；仍不自动重试。
    - 取消：`dispose()` 中止在途 fetch；之后结果被忽略。
 7. 渲染合成：`fragments.map(f => (f.complete && cache.has(f.text) ? cache.get(f.text).text : f.text) + f.suffix).join("")`。
 
@@ -281,12 +282,12 @@ Cookie: <浏览器/桌面会话 cookie，自动携带>
 - 默认视图：译文视图。已完成且非中文的分片显示译文，其余保持原文，随分片完成逐步替换。
 - “查看原文 / 查看译文”常显；切换不取消在途请求，也不重复发请求（缓存复用）。
 - 翻译中显示 spinner；工具栏不阻塞查看原文。
-- 失败（任何错误码）：自动显示完整原文、失败文案 + `重试`；`查看译文` 禁用。失败后不自动重试，流式新文本到来也不自动重试。
-- `retry()` 清除失败状态后只请求尚未成功翻译的分片；仍走同一个 Host 路由；再次失败再次显示原文，没有自动重试循环。
+- 失败（任何错误码）：只让失败分片保留原文，已译分片和后续分片仍显示译文；工具栏显示失败文案 + `重试`。失败后不自动重试该分片，但流式新完成的文本会继续翻译；新文本替换掉失败分片后，失败状态自动清除。
+- `retry()` 清除失败状态后只请求尚未成功翻译的分片（包括失败分片）；仍走同一个 Host 路由，并由全页队列逐个发送；再次失败再次保留原文，没有自动重试循环。
 - 折叠/卸载：`dispose()` 中止在途 fetch；之后到达的响应/错误被忽略；重新展开新建控制器。
 - 中文为主：无工具栏、无请求，直接 Factory 渲染原文。
 - `t` 不可用：所有 UI 文案与 Markdown labels 回退中文；`t` 抛错/返回键名/返回空串同样回退。
-- Provider 提示：译文就绪后按钮 `title` 形如 `翻译模型 · ollama · qwen3.5:0.8b`（英文为 `Model · ...`）；`failed` 为“翻译失败，已显示原文”、`translating` 为“正在翻译思考内容”，不再写死“本地”，因此 DSH 在线路由也能正确显示。实际 provider/model 以 `data-translation-provider` / `data-translation-model` 与 `title` 后半段为准。
+- Provider 提示：译文就绪后按钮 `title` 形如 `翻译模型 · ollama · qwen3.5:0.8b`（英文为 `Model · ...`）；`failed` 为“有片段未能翻译，已保留原文”、`translating` 为“正在翻译思考内容”，不再写死“本地”，因此 DSH 在线路由也能正确显示。实际 provider/model 以 `data-translation-provider` / `data-translation-model` 与 `title` 后半段为准。
 
 ## 10. 本地化
 
@@ -319,20 +320,20 @@ node --check client/test/client-core.test.cjs
 
 均退出 0；`client.js` 为经典浏览器脚本，不使用 `import`/`export`。
 
-### 12.2 纯逻辑 / 组件 harness 测试（63/63 通过）
+### 12.2 纯逻辑 / 组件 harness 测试（64/64 通过）
 
 ```powershell
 node --test client/test/client-core.test.cjs
 ```
 
-结果（2026-12-18 最终代码）：`tests 63 / pass 63 / fail 0`，约 1.0 s。
+结果（2026-12-20 最新代码）：`tests 64 / pass 64 / fail 0`，约 1.0 s。
 
 覆盖点：
 
 - 浏览器模块契约：`id`、factory 仅 require `react`、导出仅 `inject`/`apply`、factory 期间不 fetch；源码安全断言；常量与 Host 契约；`apply` 注册 locale/styles/body slot/settings slot，body slot 的 `inject(sessionId)` 映射正确；
 - 语言判定、分片/流式、精确空白还原、代理对、1500 上限；
 - 结果清洗/校验；Host 请求 URL/方法/credentials/cache/redirect/头/body、成功映射、502 不自动重试、错误映射、超时/取消、可选 `sessionId` 只转发非空值；
-- 控制器状态机、取消、失败粘滞、手动重试；Host mock 集成；
+- 控制器状态机、取消、失败粘滞、单分片失败后继续、手动重试、全页翻译队列；Host mock 集成；
 - 视图选择、locale 回退、Markdown labels/Factory 复用、样式注入/复用/移除；
 - 设置纯逻辑：kind/路由归一化（保留可选字段、去除 apiKey/派生字段）、`webAssist` 严格布尔、`totalTimeoutMs` 可选、无效路由丢弃、字符串键列表；add/move/remove 不可变与精确性；identity 忽略可选参数；标签/候选选择；available/capabilities 严格归一化；序列化严格 `{routes, webAssist}`、永不含 apiKey；dirty/verify 比较；草稿校验；错误文案；设置页新增中英键与隐私/API Key 提示；
 - 设置传输：`fetchSettings` GET、`postSettings` 严格 body、错误映射；`saveSettingsWithRecovery` 成功刷新、POST 被丢后延迟 GET 恢复、5xx 可恢复、4xx 只验证一次、POST 成功后刷新失败仍信任成功、无效草稿不发请求、取消；
@@ -380,7 +381,7 @@ node client/test/live-host-smoke.mjs
 - 真实页面中最终 `ready` 完成态、按钮点击切换、失败/重试展示、locale 实时切换、卸载/HMR 后的视觉刷新。
 - 真实外部 DSH provider、真实 DSH 搜索/账号型搜索、历史非 live 会话的 `sessionId` 行为。
 - 真实流式长思考下多分片并发与设置页 HMR 丢响应的真实浏览器表现（单测/冒烟已覆盖逻辑）。
-- 多展开并发：每个 body 串行但彼此可并发；无全局并发限制。
+- 多展开并发：同一页面内通过模块级队列串行；不同页面/标签之间不共享队列（未做跨页面/Host 级限流）。
 
 ## 13. 回滚 / 停用
 
@@ -400,8 +401,8 @@ node client/test/live-host-smoke.mjs
 - 注册：`conversation.chat.reasoning.body`（priority 50，`inject` 绑定 sessionId）；`plugins.bundle.config`（key `dsh-cn-reason-local`）。
 - 请求：同源 `POST /cn-reason-local/translate`，body `{text, targetLanguage:"zh-CN", sessionId?}`；`credentials:"same-origin"`、无 auth 头、`redirect:"error"`。
 - 响应：200 `{ok:true,text,provider,model,elapsedMs,webAssist?}`；失败 502 `{ok:false,error:"TRANSLATION_FAILED"}`（及 400/401/403/413/415）。
-- 分片：1500 UTF-16，空行段落 + 长段切分；流式尾段不翻；每 body 串行、单在途、挂载期缓存。
+- 分片：1500 UTF-16，空行段落 + 长段切分；流式尾段不翻；每 body 串行、单在途，全页请求经队列串行，挂载期缓存；分片失败只保留该分片原文并继续后续。
 - 判定：去代码/URL/数学后，外文单位 ≥2 且多于汉字才翻。
 - 设置：入口 **Plugins → 中文思考 · 本地小模型 → 思考过程翻译设置**；GET/POST `/cn-reason-local/settings`；只发 `{routes, webAssist}`，永不含 API Key；保存遇 HMR 丢响应时重新 GET 校验。
-- 超时：Client 70 s 兜底；Host 默认 local 15 s / DSH 30 s / 全链 40 s / 检索 8 s。
-- 运行测试：`node --test client/test/client-core.test.cjs`（63 项）；`node client/test/live-settings-smoke.mjs`（7 项）；可选 `node client/test/live-host-smoke.mjs`（需本地模型）。
+- 超时：Client 90 s 兜底；Host 默认 local 15 s / DSH 30 s / 全链 40 s / 检索 8 s。
+- 运行测试：`node --test client/test/client-core.test.cjs`（64 项）；`node client/test/live-settings-smoke.mjs`（7 项）；可选 `node client/test/live-host-smoke.mjs`（需本地模型）。

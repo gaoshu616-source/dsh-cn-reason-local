@@ -219,7 +219,7 @@ test("configuration constants are centralised and match the Host contract", () =
   assert.equal(internals.SETTINGS_PAGE_SLOT, "plugins.bundle.config");
   assert.equal(internals.SETTINGS_PAGE_KEY, "dsh-cn-reason-local");
   assert.equal(internals.TARGET_LANGUAGE, "zh-CN");
-  assert.equal(internals.CLIENT_REQUEST_TIMEOUT_MS, 70000);
+  assert.equal(internals.CLIENT_REQUEST_TIMEOUT_MS, 90000);
   assert.equal(internals.SETTINGS_REQUEST_TIMEOUT_MS, 15000);
   assert.equal(internals.SETTINGS_VERIFY_TIMEOUT_MS, 5000);
   assert.deepEqual(internals.SETTINGS_VERIFY_DELAYS_MS, [0, 300, 900, 1800]);
@@ -628,7 +628,7 @@ test("controller: streaming tail is never translated until it completes", async 
   assert.equal(holder.state.text, "【Let me check the file.】\n\n【Now fix the bug.】");
 });
 
-test("controller: failure shows the original, does not auto-retry, and retries only missing fragments", async () => {
+test("controller: a failed fragment keeps its original and does not stop later fragments; retry is manual", async () => {
   const calls = [];
   let failSecond = true;
   const translate = async (source) => {
@@ -642,41 +642,56 @@ test("controller: failure shows the original, does not auto-retry, and retries o
     return { text: "【" + source + "】", provider: "test", model: "mock", elapsedMs: 1 };
   };
   const { controller, holder } = controllerHarness(translate);
-  const text = "First paragraph.\n\nSecond paragraph.";
+  const text = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.";
   controller.update(text, false);
 
-  await waitFor(() => holder.state.failed === true && holder.state.pending === false);
-  assert.deepEqual(calls, ["First paragraph.", "Second paragraph."]);
-  assert.equal(holder.state.errorCode, "TRANSLATION_FAILED");
-  // The controller keeps its partial cache; the React wrapper shows `text` while failed.
-  assert.equal(holder.state.text, "【First paragraph.】\n\nSecond paragraph.");
-
-  // A later text update must not silently retry; failed stays sticky until the user clicks retry.
-  controller.update(text + "\n\nThird paragraph.", false);
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(calls.length, 2);
+  await waitFor(() => calls.length === 3 && holder.state.pending === false);
+  assert.deepEqual(calls, ["First paragraph.", "Second paragraph.", "Third paragraph."]);
   assert.equal(holder.state.failed, true);
+  assert.equal(holder.state.errorCode, "TRANSLATION_FAILED");
+  // Only the failed fragment stays in English; already translated and later fragments stay translated.
+  assert.equal(
+    holder.state.text,
+    "【First paragraph.】\n\nSecond paragraph.\n\n【Third paragraph.】",
+  );
+  assert.equal(holder.state.provider, "test");
 
-  // Explicit retry translates only the still-missing fragments (one request for the failed one;
-  // the third paragraph was never reached because the failure stopped the loop).
-  const snapshotsBeforeRetry = holder.snapshots.length;
-  controller.retry();
-  await waitFor(() => holder.state.failed === false && holder.state.pending === false && calls.length === 4);
+  // Newly completed text is still translated while the failed fragment remains retryable.
+  controller.update(text + "\n\nFourth paragraph.", false);
+  await waitFor(() => calls.length === 4 && holder.state.pending === false);
+  assert.equal(holder.state.failed, true);
+  assert.equal(
+    holder.state.text,
+    "【First paragraph.】\n\nSecond paragraph.\n\n【Third paragraph.】\n\n【Fourth paragraph.】",
+  );
+  // No automatic retry of the failed fragment happened during that update.
   assert.deepEqual(calls, [
     "First paragraph.",
     "Second paragraph.",
+    "Third paragraph.",
+    "Fourth paragraph.",
+  ]);
+
+  // Explicit retry re-requests only the still-missing (failed) fragment.
+  const snapshotsBeforeRetry = holder.snapshots.length;
+  controller.retry();
+  await waitFor(() => holder.state.failed === false && holder.state.pending === false && calls.length === 5);
+  assert.deepEqual(calls, [
+    "First paragraph.",
     "Second paragraph.",
     "Third paragraph.",
+    "Fourth paragraph.",
+    "Second paragraph.",
   ]);
   assert.equal(
     holder.state.text,
-    "【First paragraph.】\n\n【Second paragraph.】\n\n【Third paragraph.】",
+    "【First paragraph.】\n\n【Second paragraph.】\n\n【Third paragraph.】\n\n【Fourth paragraph.】",
   );
   assert.ok(holder.snapshots.length > snapshotsBeforeRetry);
   assert.equal(holder.state.errorCode, null);
 });
 
-test("controller: retry after a failure with no translatable fragments clears the failed state", async () => {
+test("controller: a failure clears when the failed fragment no longer exists in the text", async () => {
   let calls = 0;
   const translate = async () => {
     calls += 1;
@@ -688,10 +703,10 @@ test("controller: retry after a failure with no translatable fragments clears th
   controller.update("Let me think.", false);
   await waitFor(() => holder.state.failed === true);
   assert.equal(calls, 1);
-  // Simulate the text changing while failed so the old fragment is no longer present.
+  // The text changes so the failed English fragment is no longer present.
   controller.update("我需要想一下。", false);
-  assert.equal(holder.state.failed, true);
-  controller.retry();
+  assert.equal(holder.state.failed, false);
+  assert.equal(holder.state.errorCode, null);
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.equal(holder.state.failed, false);
   assert.equal(holder.state.pending, false);
@@ -769,15 +784,42 @@ test("controller: dispose aborts the in-flight request and suppresses later publ
   assert.equal(second.holder.state.failed === true, false);
 });
 
+test("translation queue: requests from multiple reasoning bodies run one at a time and failures do not block", async () => {
+  let active = 0;
+  let maxActive = 0;
+  const order = [];
+  const first = internals.enqueueTranslation(async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    order.push("first");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    active -= 1;
+    throw new Error("first failed");
+  });
+  const second = internals.enqueueTranslation(async () => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    order.push("second");
+    active -= 1;
+    return "ok";
+  });
+
+  await assert.rejects(first, /first failed/);
+  assert.equal(await second, "ok");
+  assert.equal(maxActive, 1, "only one translation request may be in flight");
+  assert.deepEqual(order, ["first", "second"]);
+});
+
 /* =========================================================================
  * 7. End-to-end (Host mocked): controller + Host transport together
  * ========================================================================= */
 
-test("integration: two fragments = two same-origin POSTs; 502 stops, retry is manual", async () => {
-  const texts = ["Let me check the code.", "Then fix the failing test."];
+test("integration: one failed fragment does not stop the rest; 502 is not auto-retried; retry is manual", async () => {
+  const texts = ["Let me check the code.", "Then fix the failing test.", "Finally update the docs."];
   const translations = {
     "Let me check the code.": "让我检查一下代码。",
     "Then fix the failing test.": "然后修复失败的测试。",
+    "Finally update the docs.": "最后更新文档。",
   };
   let failIndex = 1;
   const { fn, calls } = captureFetch((url, init) => {
@@ -798,25 +840,36 @@ test("integration: two fragments = two same-origin POSTs; 502 stops, retry is ma
   );
   controller.update(texts.join("\n\n"), false);
 
-  await waitFor(() => holder.state.failed === true && holder.state.pending === false);
-  assert.equal(calls.length, 2);
+  await waitFor(() => holder.state.failed === true && holder.state.pending === false && calls.length === 3);
+  assert.equal(calls.length, 3);
   assert.deepEqual(
     calls.map((call) => call.url),
-    ["/cn-reason-local/translate", "/cn-reason-local/translate"],
+    [
+      "/cn-reason-local/translate",
+      "/cn-reason-local/translate",
+      "/cn-reason-local/translate",
+    ],
   );
   assert.equal(holder.state.errorCode, "TRANSLATION_FAILED");
+  // First and third fragments are translated; only the failed second fragment keeps its original.
+  assert.equal(
+    holder.state.text,
+    "让我检查一下代码。\n\nThen fix the failing test.\n\n最后更新文档。",
+  );
+  assert.equal(holder.state.provider, "ollama");
+  assert.equal(holder.state.model, "qwen3.5:0.8b");
 
   // No automatic retry after the failure.
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 
   // User clicks retry: the Host is healthy again; only the failed fragment is requested.
   failIndex = -1;
   controller.retry();
-  await waitFor(() => holder.state.failed === false && holder.state.pending === false && calls.length === 3);
-  assert.equal(calls.length, 3);
-  assert.equal(JSON.parse(calls[2].init.body).text, "Then fix the failing test.");
-  assert.equal(holder.state.text, "让我检查一下代码。\n\n然后修复失败的测试。");
+  await waitFor(() => holder.state.failed === false && holder.state.pending === false && calls.length === 4);
+  assert.equal(calls.length, 4);
+  assert.equal(JSON.parse(calls[3].init.body).text, "Then fix the failing test.");
+  assert.equal(holder.state.text, "让我检查一下代码。\n\n然后修复失败的测试。\n\n最后更新文档。");
   assert.equal(holder.state.provider, "ollama");
   assert.equal(holder.state.model, "qwen3.5:0.8b");
 });
@@ -841,13 +894,13 @@ test("locale: t injection is used, with Chinese fallback when unavailable or bro
   const broken = internals.makeT(() => {
     throw new Error("locale unavailable");
   });
-  assert.equal(broken("failed"), "翻译失败，已显示原文");
+  assert.equal(broken("failed"), "有片段未能翻译，已保留原文");
 
   // EN and ZH dictionaries must stay in sync.
   assert.deepEqual(Object.keys(internals.TEXT_EN).sort(), Object.keys(internals.TEXT_ZH).sort());
 });
 
-test("view selection: translated by default, original on toggle, failure always shows original", () => {
+test("view selection: translated by default, original on toggle, partial failure keeps translated fragments", () => {
   const original = "Let me check the code.";
   const readyState = {
     text: "让我检查一下代码。",
@@ -877,15 +930,31 @@ test("view selection: translated by default, original on toggle, failure always 
 
   const failed = internals.resolveReasoningView(
     original,
-    { text: "部分译文", pending: false, failed: true, errorCode: "TRANSLATION_FAILED", provider: null, model: null },
+    {
+      text: "部分译文",
+      pending: false,
+      failed: true,
+      errorCode: "TRANSLATION_FAILED",
+      provider: "ollama",
+      model: "qwen3.5:0.8b",
+    },
     false,
   );
-  assert.equal(failed.displayText, original, "failure must show the complete original");
-  assert.equal(failed.showOriginalView, true);
+  assert.equal(failed.displayText, "部分译文", "successful fragments stay translated on failure");
+  assert.equal(failed.showOriginalView, false);
   assert.equal(failed.stateName, "failed");
-  assert.equal(failed.providerNote, "");
+  assert.equal(failed.providerNote, "ollama · qwen3.5:0.8b");
 
-  // Even if the user had toggled, a failure keeps the original visible.
+  const failedEmpty = internals.resolveReasoningView(
+    original,
+    { text: original, pending: false, failed: true, errorCode: "TRANSLATION_FAILED", provider: null, model: null },
+    false,
+  );
+  assert.equal(failedEmpty.displayText, original);
+  assert.equal(failedEmpty.showOriginalView, false);
+  assert.equal(failedEmpty.providerNote, "");
+
+  // The user can still switch to the complete original after a partial failure.
   const failedToggled = internals.resolveReasoningView(
     original,
     { text: "部分译文", pending: false, failed: true },

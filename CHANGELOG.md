@@ -2,6 +2,32 @@
 
 本文件记录 `dsh-cn-reason-local` 的主要变更。版本号与 [package.json](package.json) 一致；本项目不发布到 npm，通过仓库/Git 源或本地 link 安装。
 
+## [0.2.1] — 2026-12-20
+
+修复“长思考翻译到一半就整段回退原文”的失败处理，并改善慢速本地模型下的请求排队。
+
+### Fixed
+
+- **Client：局部失败不再中止整段翻译**。单个分片失败时只保留该分片原文，已译分片与后续分片继续保留/翻译；不再因为一次失败把整段已译内容切回完整原文。新完成的流式分片仍会继续翻译。
+- **Client：失败状态可恢复**。失败分片被新文本替换、或 `retry()` 后成功时，失败标记自动清除；`retry()` 仍只重试尚未成功翻译的分片。
+- **Client：全页翻译队列**。同一页面的多个展开思考正文不再同时挤向单槽的本地 Ollama；请求逐个发送，避免因排队等待而超过 Host 单路由/总预算，失败请求也不阻塞后续请求。
+- **失败文案**：改为“有片段未能翻译，已保留原文”/“Some fragments could not be translated; originals kept.”，与实际展示一致。
+
+### Changed
+
+- **Client 单请求超时 70 s → 90 s**。配合 profile 中可调大的总预算（例如本机把 9B 路由设为 45 s、总预算 60 s），同时满足 `totalTimeoutMs + 8 s（联网检索最坏）+ 余量 < 90 s`。
+- README / README-host / README-client 更新失败/重试、并发队列、超时与测试数量的说明。
+
+### Added (docs)
+
+- README 增加“将某个模型固定到指定显卡（可选，多 Ollama 实例）”通用说明；无代码默认值变化。
+
+### Verification
+
+- `node host/selftest.mjs` 27/27；`host/settings.test.mjs` 9/9；`host/retrieval.test.mjs` 43/43；`client/test/client-core.test.cjs` 64/64（新增排队测试，更新失败/视图/集成测试）；`client/test/live-settings-smoke.mjs` 7/7。
+- 本机 6700 XT 上的 `index-translate:9b` 真实 Host 请求：1523 UTF-16 字符分片约 19.6 s，成功返回 `provider=ollama, model=index-translate:9b`；短片段约 1–6 s。
+- 本机专用 Ollama 服务已改为可自恢复的监督方式（开机/更新后重新启动，并在确认 RX 6700 XT 被 Vulkan 发现后才接受并预热模型），相关脚本与验证记录属于本机部署，不在仓库内。
+
 ## [0.2.0] — 2026-12-18
 
 首个带设置页的版本。默认仍是“仅本机小模型”；DSH 在线模型与联网辅助检索均为显式可选能力。
@@ -19,7 +45,7 @@
 
 ### Changed
 
-- **Client 单请求超时 50 s → 70 s**。Host 默认 `totalTimeoutMs` 仍为 40 s，联网检索阶段另有最多 8 s，DSH 路由默认 30 s；70 s 仅作客户端兜底。`totalTimeoutMs` 可通过 profile 配置调整，但应保留余量（`totalTimeoutMs + 8 s < 70 s`）。
+- **Client 单请求超时 50 s → 70 s**（0.2.0）。Host 默认 `totalTimeoutMs` 仍为 40 s，联网检索阶段另有最多 8 s，DSH 路由默认 30 s；70 s 仅作客户端兜底。`totalTimeoutMs` 可通过 profile 配置调整，但应保留余量（`totalTimeoutMs + 8 s < 70 s`）。
 - 设置页只编辑路由列表顺序与 `webAssist`；`totalTimeoutMs`、单路由 `timeoutMs`/`maxTokens`/`temperature`/`numCtx`、`probe`、`systemPrompt` 仍在 profile patch 中配置（已存在路由的可选字段在设置页保存时保留）。目标语种仍固定为简体中文，没有语种选择 UI。
 - 文档明确区分“默认仅本机”与“用户显式配置在线路由/开启联网检索后才出网”，移除了“任何情况下都不调用外部服务”的旧表述。
 

@@ -183,8 +183,8 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 
 ### 2.3 与 Client 的配合
 
-- Client 按约 1500 UTF-16 字符分片调用 translate，单次 fetch 超时 **70 s**（`CLIENT_REQUEST_TIMEOUT_MS`）。
-- Host 默认 `totalTimeoutMs = 40000`（整条路由链，**不含**联网检索阶段）；`webAssist` 阶段另有最多 8 s。因此默认最坏请求耗时约 48 s，低于客户端 70 s。DSH 路由默认单路由 30 s；本地路由默认 15 s。
+- Client 按约 1500 UTF-16 字符分片调用 translate，单次 fetch 超时 **90 s**（`CLIENT_REQUEST_TIMEOUT_MS`）；同一页面内的多个请求由客户端队列逐个发送。
+- Host 默认 `totalTimeoutMs = 40000`（整条路由链，**不含**联网检索阶段）；`webAssist` 阶段另有最多 8 s。因此默认最坏请求耗时约 48 s，低于客户端 90 s。DSH 路由默认单路由 30 s；本地路由默认 15 s。
 - 设置页 GET/POST 使用 15 s 超时；保存被 HMR 打断时，Client 用带延迟的重新 GET 校验（详见 [README-client.md](README-client.md)）。
 - Client 在保存时只发送 `{routes, webAssist}`；不发送 `apiKey`。目标语言固定 `zh-CN`；没有语种选择。
 
@@ -210,7 +210,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 - **升级条件**（任一条即尝试下一条）：探测失败/超时/模型不在目录；聊天连接失败、单路由超时、非 2xx；响应非法 JSON/结构不符、内容为空、含 `<think>`/`</think>`、截断（OpenAI `finish_reason` 为 `length`/`max_tokens`；Ollama `done_reason` 为 `length`）、`checkTranslation` 判定明显未翻译（输入拉丁字母 ≥20 而输出几乎无中文）。
 - **LM Studio 思考开关**：OpenAI 兼容端点默认开启思考，只有 `reasoning_effort: "none"` 能关闭（`think:false` 无效）；`openai` 路由默认带该字段，可用 `reasoningEffort` 覆盖（`""` 表示不发送）。Ollama 路由用顶层 `think: false`。
 - `maxResponseBytes`（默认 2 MiB）限制单个上游响应；超限视为该路由失败并升级。
-- 每个展开的思考 body 独立请求；Host 无全局并发限制。
+- 每个展开的思考 body 独立请求；Host 本身无全局并发限制；Client 对同一页面内的翻译请求做了串行队列，避免多个展开 body 同时挤入单槽本地模型。
 
 ### 3.3 DSH 提供方路由（`kind: 'dsh'`）
 
@@ -384,7 +384,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
       - { kind: dsh, provider: deepseek-account, model: deepseek-flash }
 ```
 
-**可选：把 27B 作为最后兜底**（不在默认链；冷加载实测约 44 s，默认 40 s 总预算下冷态基本会超时/被中止；只有前序路由快速失败时才可能拿到足够预算。若确需让它跑完，可把 `totalTimeoutMs` 调大，但需满足 `totalTimeoutMs + 8 s（联网检索最坏）+ 余量 < 客户端 70 s`，并接受单次请求等待接近 1 分钟）：
+**可选：把 27B 作为最后兜底**（不在默认链；冷加载实测约 44 s，默认 40 s 总预算下冷态基本会超时/被中止；只有前序路由快速失败时才可能拿到足够预算。若确需让它跑完，可把 `totalTimeoutMs` 调大，但需满足 `totalTimeoutMs + 8 s（联网检索最坏）+ 余量 < 客户端 90 s`，并接受单次请求等待接近 1 分钟）：
 
 ```yaml
 - id: cn-reason-local
@@ -421,7 +421,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 - **本地模型不可用**：探测快速失败 → 下一条 → 全部失败 → 502 → Client 回退原文（可重试/看原文）。
 - **DSH 路由失败**：`llm_unavailable`、缺凭据、provider 错误、超时、空输出、未配对 think、截断、明显未翻译等 → 继续下一条；日志只含脱敏原因/错误码。不会自动切到未配置的在线或本地 provider。
 - **webAssist 失败不阻断翻译**：只影响 `webAssist.used`，响应仍是 200（若路由成功）。
-- **CJK 检查是保守启发式**：输入拉丁字母 ≥20 且输出几乎无中文 → 判失败升级；纯代码/标识符占主导的文本可能被误判，最终 502 后 Client 显示原文。
+- **CJK 检查是保守启发式**：输入拉丁字母 ≥20 且输出几乎无中文 → 判失败升级；纯代码/标识符占主导的文本可能被误判，最终 502 时 Client 只把该分片保留原文并继续后续分片。
 - **不重试同一条路由**：避免反复烧时间。
 - **`text` 过长**：Client 按 1500 字符分片；直接调用者应自行分片，否则 413 或因截断升级失败。
 - **`targetLanguage` 只支持简体中文**；`en`/`zh-TW` 等返回 400。
@@ -452,7 +452,7 @@ node --test host/retrieval.test.mjs
 | `node host/selftest.mjs` | **27 passed, 0 failed, 0 skipped**（约 2–4.5 s，随本地模型冷/热状态波动；本次 LM Studio 未运行，真实链路命中 Ollama `qwen3.5:0.8b`；强制 LM Studio 停机的降级用例也通过） |
 | `node --test host/settings.test.mjs` | **9 passed / 0 failed** |
 | `node --test host/retrieval.test.mjs` | **43 passed / 0 failed** |
-| `node --test client/test/client-core.test.cjs` | **63 passed / 0 failed**（Client 侧） |
+| `node --test client/test/client-core.test.cjs` | **64 passed / 0 failed**（Client 侧） |
 | `node client/test/live-settings-smoke.mjs` | **7/7 PASS**（真实 Host settings handler + Client 设置传输/恢复逻辑） |
 | `node client/test/live-host-smoke.mjs` | 通过（本机 Ollama 可达；可选，本地有模型服务时运行） |
 

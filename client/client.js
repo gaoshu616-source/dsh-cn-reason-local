@@ -17,8 +17,9 @@
  *      service directly and never sends an auth header.
  *   4. Reuses the official `conversation.chat.reasoning.content` Factory for
  *      Markdown rendering (including code blocks and footnotes).
- *   5. Keeps a "View original / View translation" toggle, shows the original
- *      when translation fails, and offers a manual retry.
+ *   5. Keeps a "View original / View translation" toggle, leaves untranslated
+ *      fragments in their original language, keeps translating later fragments
+ *      after a single failure, and offers a manual retry for failed fragments.
  *   6. Also registers the bundle settings page (`plugins.bundle.config`, key
  *      `dsh-cn-reason-local`) so the ordered route list and the global
  *      `webAssist` toggle can be edited through the same-origin
@@ -94,11 +95,12 @@ window.__ModuleLoader__.load({
 
     /**
      * 单个分片的客户端安全超时（毫秒）。启用联网辅助检索或 DSH 在线路由后，
-     * 一次翻译可能要等检索 + 在线/本地模型，明显慢于纯本机路径；这里取 70s
+     * 一次翻译可能要等检索 + 在线/本地模型，明显慢于纯本机路径；这里取 90s
      * 作为兜底，避免 Host 异常时请求永远挂起。Host 侧应有更短的
-     * totalTimeoutMs；模型级/链路级超时由 Host 负责。
+     * totalTimeoutMs；模型级/链路级超时由 Host 负责。profile 若把总预算调到
+     * 60s（如 6700 XT 上的 9B 路由），仍需为联网检索和往返留出余量。
      */
-    const CLIENT_REQUEST_TIMEOUT_MS = 70000;
+    const CLIENT_REQUEST_TIMEOUT_MS = 90000;
 
     /** 设置页 GET/POST 的客户端超时（毫秒）；保存本身不应长时间等待。 */
     const SETTINGS_REQUEST_TIMEOUT_MS = 15000;
@@ -180,7 +182,7 @@ window.__ModuleLoader__.load({
       original: "View original",
       translation: "View translation",
       retry: "Retry",
-      failed: "Translation failed. Showing the original.",
+      failed: "Some fragments could not be translated; originals kept.",
       translating: "Translating reasoning",
       localProvider: "Model",
       copy: "Copy",
@@ -246,7 +248,7 @@ window.__ModuleLoader__.load({
       original: "查看原文",
       translation: "查看译文",
       retry: "重试",
-      failed: "翻译失败，已显示原文",
+      failed: "有片段未能翻译，已保留原文",
       translating: "正在翻译思考内容",
       localProvider: "翻译模型",
       copy: "复制",
@@ -1260,6 +1262,21 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // The dedicated Ollama server has one generation slot. When several
+    // reasoning bodies are expanded, firing all their fragments at once only
+    // queues them inside Ollama, where each Host request's timeout is already
+    // running. Serialize translation requests per page so each request gets a
+    // clean timeout budget. A failed request never blocks the next one.
+    let translationTail = Promise.resolve();
+    function enqueueTranslation(task) {
+      const result = translationTail.then(task, task);
+      translationTail = result.then(
+        () => undefined,
+        () => undefined,
+      );
+      return result;
+    }
+
     /* =====================================================================
      * 设置页同源传输与“保存是否生效”校验
      * ===================================================================== */
@@ -1479,6 +1496,8 @@ window.__ModuleLoader__.load({
         this.controller = new AbortController();
         /** @type {Map<string,{text:string,provider:string|null,model:string|null,elapsedMs:number|null}>} */
         this.cache = new Map();
+        /** Fragments that failed during the current pass; retried only on explicit retry. */
+        this.skipped = new Set();
         this.fragments = [];
         this.pending = false;
         this.failed = false;
@@ -1495,15 +1514,37 @@ window.__ModuleLoader__.load({
        */
       update(text, running) {
         this.fragments = reasoningFragments(text, running, this.maxTextChars);
+        this.pruneFailures();
         this.emit();
         this.run();
       }
 
-      /** 显式重试：只重试尚未成功翻译的已完成分片。 */
+      /** 丢弃已不存在于当前原文中的失败分片标记。 */
+      pruneFailures() {
+        if (this.skipped.size === 0) {
+          this.failed = false;
+          this.errorCode = null;
+          return;
+        }
+        const present = new Set();
+        for (const fragment of this.fragments) {
+          if (fragment.complete && fragment.text.trim() !== "") present.add(fragment.text);
+        }
+        for (const key of Array.from(this.skipped)) {
+          if (!present.has(key) || this.cache.has(key)) this.skipped.delete(key);
+        }
+        if (this.skipped.size === 0) {
+          this.failed = false;
+          this.errorCode = null;
+        }
+      }
+
+      /** 显式重试：只重试尚未成功翻译的已完成分片（包括之前失败的）。 */
       retry() {
         if (this.isDisposed()) return;
         this.failed = false;
         this.errorCode = null;
+        this.skipped.clear();
         this.emit();
         this.run();
       }
@@ -1529,9 +1570,9 @@ window.__ModuleLoader__.load({
           pending: this.pending,
           failed: this.failed,
           errorCode: this.failed ? this.errorCode : null,
-          provider: this.failed ? null : this.provider,
-          model: this.failed ? null : this.model,
-          elapsedMs: this.failed ? null : this.elapsedMs,
+          provider: this.provider,
+          model: this.model,
+          elapsedMs: this.elapsedMs,
         };
       }
 
@@ -1546,41 +1587,47 @@ window.__ModuleLoader__.load({
             fragment.complete &&
             fragment.text.trim() !== "" &&
             isMostlyNonChinese(fragment.text) &&
-            !this.cache.has(fragment.text),
+            !this.cache.has(fragment.text) &&
+            !this.skipped.has(fragment.text),
         );
       }
 
       async run() {
-        if (this.pending || this.failed || this.isDisposed()) return;
+        if (this.pending || this.isDisposed()) return;
         let next = this.findNext();
         if (next === undefined) return;
         this.pending = true;
         this.emit();
         try {
           while (next !== undefined) {
-            const result = await this.translate(next.text, this.controller.signal);
-            if (this.isDisposed()) return;
-            if (!result || typeof result.text !== "string" || result.text === "") {
-              throw attemptError("invalid-output", "translation returned no text");
+            try {
+              const result = await this.translate(next.text, this.controller.signal);
+              if (this.isDisposed()) return;
+              if (!result || typeof result.text !== "string" || result.text === "") {
+                throw attemptError("invalid-output", "translation returned no text");
+              }
+              this.cache.set(next.text, {
+                text: result.text,
+                provider: typeof result.provider === "string" ? result.provider : null,
+                model: typeof result.model === "string" ? result.model : null,
+                elapsedMs: typeof result.elapsedMs === "number" ? result.elapsedMs : null,
+              });
+              this.provider = this.cache.get(next.text).provider;
+              this.model = this.cache.get(next.text).model;
+              this.elapsedMs = this.cache.get(next.text).elapsedMs;
+            } catch (error) {
+              if (this.isDisposed()) return;
+              // One failed fragment must not stop the remaining fragments. Keep its
+              // original text and continue; the failure stays visible and retryable.
+              this.skipped.add(next.text);
+              this.failed = true;
+              this.errorCode = error && typeof error.code === "string" ? error.code : "TRANSLATION_FAILED";
             }
-            this.cache.set(next.text, {
-              text: result.text,
-              provider: typeof result.provider === "string" ? result.provider : null,
-              model: typeof result.model === "string" ? result.model : null,
-              elapsedMs: typeof result.elapsedMs === "number" ? result.elapsedMs : null,
-            });
-            this.provider = this.cache.get(next.text).provider;
-            this.model = this.cache.get(next.text).model;
-            this.elapsedMs = this.cache.get(next.text).elapsedMs;
             this.emit();
             next = this.findNext();
           }
-        } catch (error) {
-          if (!this.isDisposed()) {
-            this.failed = true;
-            this.errorCode = error && typeof error.code === "string" ? error.code : "TRANSLATION_FAILED";
-          }
         } finally {
+          this.pruneFailures();
           this.pending = false;
           this.emit();
         }
@@ -1699,7 +1746,9 @@ window.__ModuleLoader__.load({
     function resolveReasoningView(text, state, showOriginal) {
       const failed = state.failed === true;
       const pending = state.pending === true;
-      const showOriginalView = showOriginal === true || failed;
+      // A failed fragment keeps its original text, but already translated
+      // fragments stay visible; only the user's toggle switches the whole view.
+      const showOriginalView = showOriginal === true;
       const providerNote =
         state.provider || state.model
           ? [state.provider, state.model].filter(Boolean).join(" · ")
@@ -1769,7 +1818,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const controller = new ReasoningTranslation({
           maxTextChars: MAX_TEXT_CHARS,
-          translate: (source, signal) => translateViaHost(source, signal, { sessionId: sessionIdRef.current }),
+          translate: (source, signal) =>
+            enqueueTranslation(() =>
+              translateViaHost(source, signal, { sessionId: sessionIdRef.current }),
+            ),
           publish: setState,
         });
         controllerRef.current = controller;
@@ -1801,7 +1853,7 @@ window.__ModuleLoader__.load({
             key: "toggle",
             type: "button",
             className: "dsh-cn-reason-toggle",
-            disabled: failed || undefined,
+            disabled: (failed && state.text === text) || undefined,
             title: toggleTitle,
             onClick: () => {
               setShowOriginal((value) => !value);
@@ -2881,6 +2933,7 @@ window.__ModuleLoader__.load({
         resolveFetchImpl,
         requestJson,
         translateViaHost,
+        enqueueTranslation,
         fetchSettings,
         postSettings,
         delay,
