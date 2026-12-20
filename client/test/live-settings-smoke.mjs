@@ -2,7 +2,7 @@
  * Live settings smoke: real host/index.js settings handler + real client helpers.
  *
  * Starts a temporary loopback HTTP server with the real Host settings handler
- * (mocked connection fence, fake config editor backed by the in-memory config,
+ * (temporary owner Peer, fake config editor backed by the in-memory config,
  * injected discover lists so no local model service is required), then drives
  * the real browser module's fetchSettings/postSettings/saveSettingsWithRecovery
  * against it. No DSH installation, profile changes, or external network use.
@@ -107,7 +107,6 @@ const editor = {
   },
 };
 const handler = createSettingsHandler(config, {
-  getConnection: () => ({ requestRejection: () => undefined }),
   getLlm: () => ({ prepareCall() {}, stream() {} }),
   getWeb: () => ({ search: async () => ({}) }),
   getConfigEditor: () => editor,
@@ -117,9 +116,11 @@ const handler = createSettingsHandler(config, {
   logger: { warn: (message) => console.warn("[host warn]", message) },
 });
 
+// DSH 0.3 admits the request before the handler and passes the owner Peer.
+const OWNER_PEER = { principal: { kind: "owner" } };
 const server = http.createServer((req, res) => {
   activeRes = res;
-  handler(req, res)
+  handler(req, res, OWNER_PEER)
     .catch((error) => {
       if (!res.destroyed) {
         res.statusCode = 500;

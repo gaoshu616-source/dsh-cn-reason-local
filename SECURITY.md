@@ -6,7 +6,8 @@
 
 | 版本 | 实测 DSH | 状态 |
 |---|---|---|
-| 0.2.x | DeepSeek Harness 0.2.1-rc.5（Desktop / Web profile） | 支持 |
+| 0.3.x | DeepSeek Harness 0.3.0-rc.4（Desktop / Web profile） | 支持（`engines.dsh = ^0.3.0-rc.4`） |
+| 0.2.x | DeepSeek Harness 0.2.1-rc.5（Desktop / Web profile） | 不再支持（DSH 0.3 路由认证/Peer 迁移） |
 | 0.1.x | 0.2.1-rc.5 | 不再支持（无设置页、无 DSH 在线路由、无联网检索） |
 
 本插件通过本地 link / Git 源安装（`private: true`，不发布到 npm），没有独立的安全更新通道；修复随仓库更新发布。
@@ -17,7 +18,7 @@
 - 请尽量附上：受影响版本、DSH 版本/profile 类型、复现步骤、影响范围、是否配置了 DSH 在线路由或 `webAssist`、以及脱敏后的请求/响应。
 - 这是个人维护的插件，不提供响应时限或 SLA；确认后会尽力修复并在变更记录中说明。
 
-## 安全模型（0.2.1 实际实现）
+## 安全模型（0.3.0 实际实现）
 
 ### 默认仅本机
 
@@ -28,7 +29,8 @@
 
 ### 认证与同源栅栏
 
-- 两个端点（`POST /cn-reason-local/translate`、`GET/POST /cn-reason-local/settings`）都先调用 `ctx.connection.requestRejection(req)` 做 Host/Origin 校验与浏览器登录认证，再处理方法/Content-Type/请求体。无 cookie → 401；跨源或伪造 Origin → 403；`connection` 服务不可用 → 503（fail-closed，不处理请求）。
+- 两个端点（`POST /cn-reason-local/translate`、`GET/POST /cn-reason-local/settings`）都以 `auth: 'required'` 注册，由 DSH 0.3 WebServer 在进入 handler 前做 Host/Origin 校验与浏览器登录认证；无效凭据由 WebServer 拒绝（401/403），不会处理请求。
+- handler 再检查 WebServer 传入的第三个参数 `peer.principal.kind === 'owner'`；Peer 缺失或不是 owner → 403 空 body（fail-closed）。DSH 0.3 已移除旧 `ctx.connection.requestRejection`、`connection` 注入与 `BrowserAuth`。
 - 不返回任何 CORS 头，只供 DSH 同源页面使用；`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`。
 - 添加/修改 DSH 路由不需要也不接受本插件自己的鉴权头；浏览器侧没有可被窃取的插件凭据。
 

@@ -5,8 +5,8 @@
  * starts the real Host handler (`host/index.js`) on a temporary loopback
  * server and lets the real client module call it with a real local model.
  * It does NOT install the plugin, does NOT use the DSH desktop origin/cookie
- * auth (the temporary connection stub accepts requests), and does NOT touch
- * any Session or profile file.
+ * auth (the temporary WebServer stub passes an owner Peer like DSH 0.3 does),
+ * and does NOT touch any Session or profile file.
  *
  * Requirements:
  *   - host/index.js present (task-1)
@@ -30,13 +30,14 @@ const HOST_PATH = path.resolve(HERE, "../../host/index.js");
 
 const host = await import(pathToFileURL(HOST_PATH).href);
 
-function startServer(config, rejection) {
+const OWNER_PEER = { principal: { kind: "owner" } };
+
+function startServer(config, peer = OWNER_PEER) {
   const handler = host.createTranslateHandler(config, {
-    getConnection: () => ({ requestRejection: () => rejection }),
     logger: { warn: (...args) => console.log("host:", ...args), error: () => {} },
   });
   const server = http.createServer((req, res) => {
-    handler(req, res).catch((error) => {
+    handler(req, res, peer).catch((error) => {
       res.statusCode = 500;
       res.end(String(error));
     });
@@ -82,7 +83,7 @@ const moduleExports = loadClient();
 const internals = moduleExports.__internals;
 
 // --- success path: same-origin route with the real Host handler and a real local model ---
-const okServer = await startServer(host.normalizeConfig({}).config, false);
+const okServer = await startServer(host.normalizeConfig({}).config);
 try {
   const sample =
     "Let me check the current implementation of parseArgs and then fix the failing test.";
@@ -102,8 +103,8 @@ try {
   await okServer.close();
 }
 
-// --- auth-fence path: a rejected request is a typed failure, never a thrown render ---
-const deniedServer = await startServer(host.normalizeConfig({}).config, 403);
+// --- auth-fence path: a non-owner request is a typed failure, never a thrown render ---
+const deniedServer = await startServer(host.normalizeConfig({}).config, null);
 try {
   let code = null;
   try {

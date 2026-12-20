@@ -1,7 +1,10 @@
 {
   "name": "dsh-cn-reason-local",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
   "description": "思考过程中文翻译：展开的思考内容自动翻译成简体中文显示，原文随时可看；可在插件设置中选择并排序翻译模型（本地或 DSH 在线提供方），并可开启联网辅助检索。Session 与模型输入保持不变。",
   "author": "gaoshu616-source",
   "repository": {

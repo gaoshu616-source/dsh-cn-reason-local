@@ -66,9 +66,12 @@ function mockLlm(script) {
   return llm;
 }
 
-function listen(handler) {
+/** DSH 0.3 passes the admitted Peer to route handlers as the third argument. */
+const OWNER_PEER = Object.freeze({ principal: Object.freeze({ kind: 'owner' }) });
+
+function listen(handler, peer = OWNER_PEER) {
   return new Promise((resolve, reject) => {
-    const server = http.createServer(handler);
+    const server = http.createServer((req, res) => handler(req, res, peer));
     server.on('error', reject);
     server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
   });
@@ -333,7 +336,7 @@ test('web assist: searched keywords and untrusted context reach the prompt only 
   assert.equal(unavailable.webAssist.used, false);
 });
 
-test('settings HTTP: GET shape/capabilities, POST validation + persistence through editor, auth fence', async () => {
+test('settings HTTP: GET shape/capabilities, POST validation + persistence through editor, owner Peer fence', async () => {
   const currentRaw = {
     totalTimeoutMs: 40000,
     webAssist: false,
@@ -353,7 +356,6 @@ test('settings HTTP: GET shape/capabilities, POST validation + persistence throu
   const discoverLocal = async () => [{ provider: 'ollama', label: 'Ollama', api: 'ollama', baseURL: 'http://127.0.0.1:11434', model: 'index-translate:9b' }];
   const discoverDsh = async () => [{ provider: 'deepseek-account', displayName: 'DeepSeek Account', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' }] }];
   const deps = {
-    getConnection: () => ({ requestRejection: () => undefined }),
     getLlm: () => fakeLlm,
     getWeb: () => fakeWeb,
     getConfigEditor: () => editor,
@@ -408,14 +410,11 @@ test('settings HTTP: GET shape/capabilities, POST validation + persistence throu
     await close(server);
   }
 
-  const deniedHandler = host.createSettingsHandler(config, {
-    ...deps,
-    getConnection: () => ({ requestRejection: (req) => (req.method === 'GET' ? 401 : 403) }),
-  });
-  const denied = await listen(deniedHandler);
+  const deniedHandler = host.createSettingsHandler(config, deps);
+  const denied = await listen(deniedHandler, null);
   try {
     const got = await requestJson(`http://127.0.0.1:${denied.port}${host.SETTINGS_PATH}`);
-    assert.equal(got.status, 401);
+    assert.equal(got.status, 403, 'missing Peer is rejected');
     const post = await requestJson(`http://127.0.0.1:${denied.port}${host.SETTINGS_PATH}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -424,6 +423,15 @@ test('settings HTTP: GET shape/capabilities, POST validation + persistence throu
     assert.equal(post.status, 403);
   } finally {
     await close(denied.server);
+  }
+
+  const otherHandler = host.createSettingsHandler(config, deps);
+  const other = await listen(otherHandler, { principal: { kind: 'other' } });
+  try {
+    const got = await requestJson(`http://127.0.0.1:${other.port}${host.SETTINGS_PATH}`);
+    assert.equal(got.status, 403, 'non-owner Peer is rejected');
+  } finally {
+    await close(other.server);
   }
 
   const noEditorHandler = host.createSettingsHandler(config, {

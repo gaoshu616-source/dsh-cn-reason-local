@@ -10,9 +10,11 @@ Desktop 主窗口加载于 `dsh-app://app`，Ollama 对该 Origin 的 CORS 预�
 - `POST /cn-reason-local/translate`：翻译代理（浏览器只访问相对路径）。
 - `GET/POST /cn-reason-local/settings`：设置页读取配置/发现模型，以及保存路由与 `webAssist`。
 
-Host 在通过 DSH 的连接信任栅栏（Host/Origin 校验 + 浏览器认证，`ctx.connection.requestRejection`）后，才代发到 **loopback-only** 的本地推理服务，或通过 DSH 的服务（`ctx.llm` / `ctx.web` / `ctx.agents`）调用用户配置的能力。浏览器不接触模型端口、API Key 或本地路由的 `apiKey`。
+Host 以 `auth: 'required'` 注册同源路由；DSH 0.3 WebServer 在进入 handler 前完成 Host/Origin 校验与浏览器认证，并把准入 Peer 作为第三个参数传入。handler 只接受 `principal.kind === 'owner'` 的 Peer（缺失/非 owner → 403 空 body）；通过后才代发到 **loopback-only** 的本地推理服务，或通过 DSH 的服务（`ctx.llm` / `ctx.web` / `ctx.agents`）调用用户配置的能力。浏览器不接触模型端口、API Key 或本地路由的 `apiKey`。
 
-Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 'connection']`、`apply(ctx, config)`。`llm`、`web`、`agents`、`configEditor` 通过 `ctx.get(name)`（回退 `Reflect.get`）按需获取，最小 profile 中缺失时只让对应能力失效，不阻塞插件加载。`host/index.js` 只 import `./retrieval.js`，无第三方/DSH 包 import。
+Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer']`、`apply(ctx, config)`。`llm`、`web`、`agents`、`configEditor` 通过 `ctx.get(name)`（回退 `Reflect.get`）按需获取，最小 profile 中缺失时只让对应能力失效，不阻塞插件加载。`host/index.js` 只 import `./retrieval.js`，无第三方/DSH 包 import。
+
+> DSH 0.3.0-rc.4 迁移：`ctx.connection.requestRejection(req)` 与 `connection` 服务注入已移除（DSH 0.2.2-rc.2 `connection-page-peer`）；路由默认 `auth: 'required'`，需显式声明并接收第三个参数 `peer`。
 
 ## 2. 端点与协议
 
@@ -21,7 +23,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 | 项 | 值 |
 |---|---|
 | Method / Path | `POST /cn-reason-local/translate`（exact route） |
-| 认证 | `ctx.connection.requestRejection(req)`；在方法/Content-Type/body 校验**之前**执行。拒绝时只返回 401/403 状态码空 body；`connection` 不可用 → 503 空 body（fail-closed） |
+| 认证 | 路由 `auth: 'required'`（DSH 0.3 WebServer 准入）+ handler 检查第三个参数 `peer.principal.kind === 'owner'`；在方法/Content-Type/body 校验**之前**执行。WebServer/owner 检查拒绝时返回 401/403 状态码空 body（fail-closed） |
 | Content-Type | `application/json`（允许 `; charset=...`），否则 415 |
 | 请求体上限 | 64 KiB（`maxBodyBytes`，可配） |
 | 单次 `text` 上限 | 8000 UTF-16 code units（`maxTextChars`，可配） |
@@ -70,8 +72,8 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 | 413 | `{ "ok": false, "error": "TEXT_TOO_LONG", "maxTextChars": 8000 }` | `text.length > maxTextChars` |
 | 413 | `{ "ok": false, "error": "PAYLOAD_TOO_LARGE" }` | 请求体超过 `maxBodyBytes`（流被排空） |
 | 415 | `{ "ok": false, "error": "UNSUPPORTED_MEDIA_TYPE" }` | `Content-Type` 不是 `application/json` |
-| 401 / 403 | 空 body | `requestRejection(req)` 拒绝（认证失败 / Host-Origin 栅栏） |
-| 503 | 空 body | `connection` 服务不可用（fail-closed） |
+| 401 / 403 | 空 body | DSH WebServer 路由认证（`auth: 'required'`）拒绝（认证失败 / Host-Origin 栅栏） |
+| 403 | 空 body | handler 收到的 Peer 缺失或不是 owner |
 | 502 | `{ "ok": false, "error": "TRANSLATION_FAILED" }` | 所有路由失败或整体预算耗尽（`webAssist` 失败不会单独导致 502） |
 | 500 | `{ "ok": false, "error": "INTERNAL_ERROR" }` | 未预期的处理器异常（已脱敏） |
 
@@ -79,7 +81,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 
 ### 2.2 `GET/POST /cn-reason-local/settings`
 
-认证、方法/Content-Type/请求体限制与 translate 路由相同（同一 `requestRejection` 栅栏；`GET`/`POST` 之外的 method → 405 `Allow: GET, POST`）。
+认证、方法/Content-Type/请求体限制与 translate 路由相同（同一 `auth: 'required'` + owner Peer 校验；`GET`/`POST` 之外的 method → 405 `Allow: GET, POST`）。
 
 **GET 响应 200**
 
@@ -173,8 +175,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 | 405 | 空 body，`Allow: GET, POST` | 非 GET/POST |
 | 413 | `{ "ok": false, "error": "PAYLOAD_TOO_LARGE" }` | 请求体超过 `maxBodyBytes` |
 | 415 | `{ "ok": false, "error": "UNSUPPORTED_MEDIA_TYPE" }` | 非 `application/json` |
-| 401 / 403 | 空 body | 认证/Origin 栅栏拒绝 |
-| 503 | 空 body | `connection` 不可用 |
+| 401 / 403 | 空 body | 认证/Origin 栅栏拒绝；或 handler 的 Peer 缺失/非 owner |
 | 503 | `{ "ok": false, "error": "SETTINGS_UNAVAILABLE" }` | `configEditor.edit` 或插件条目不可用（`capabilities.configEditor === false`） |
 | 409 | `{ "ok": false, "error": "SETTINGS_NOT_SAVED" }` | `configEditor.edit` 抛错/写入失败 |
 | 500 | `{ "ok": false, "error": "INTERNAL_ERROR" }` | 未预期异常（已脱敏） |
@@ -406,7 +407,7 @@ Host 入口：`export const name = 'cn-reason-local'`、`inject = ['webServer', 
 
 ## 7. 安全边界
 
-1. **认证先于一切**：translate 与 settings 都先 `requestRejection(req)`；401/403 只回状态码空 body；`connection` 不可用则 503 fail-closed。
+1. **认证先于一切**：translate 与 settings 都以 `auth: 'required'` 注册，由 DSH 0.3 WebServer 先认证；handler 再要求第三个参数为 owner Peer；缺失/非 owner 返回 403 空 body（fail-closed）。旧 `ctx.connection.requestRejection` 在 DSH 0.3 已移除。
 2. **仅本机 local**：配置校验与运行时都只允许 loopback；不主动使用 `HTTP_PROXY`；`redirect: 'error'` 禁止重定向跳出。
 3. **DSH 路由的信任边界**：由 DSH `ctx.llm` 解析 provider 与凭据；插件不接触 API Key；待翻译分片会交给用户选中的 provider。
 4. **webAssist 最小化外发**：只发 0–2 条提取查询给 DSH 搜索提供方；不抓 URL、不发原文；参考块按不可信数据处理。
@@ -481,7 +482,7 @@ node --test host/retrieval.test.mjs
 |---|---|
 | `host/index.js` | Host 插件：translate + settings 路由、配置归一化、local/dsh 路由链、探测/超时/预算、webAssist、模型发现、`configEditor` 持久化；纯函数与 handler 工厂也导出供测试 |
 | `host/retrieval.js` | 纯函数：查询提取与不可信参考资料上下文格式化（零 import、无副作用） |
-| `host/selftest.mjs` | Host 自测（27 项；mock 上游 + mock webServer/connection + 条件真实本地服务） |
+| `host/selftest.mjs` | Host 自测（27 项；mock 上游 + mock webServer + owner/non-owner Peer + 条件真实本地服务） |
 | `host/settings.test.mjs` | 设置/DSH 路由/webAssist/sessionId 测试（9 项） |
 | `host/retrieval.test.mjs` | 检索纯函数测试（43 项） |
 | `README-host.md` | 本文件 |
@@ -490,7 +491,7 @@ node --test host/retrieval.test.mjs
 
 - `work/dsh-ref/@deepseek-ai/dsh-host-open-in-app/lib/index.js`：`rejected()` / `sendJson` / `sendMethodNotAllowed` / `readBoundedBody` 的官方模式（本机参考，非插件依赖）。
 - `work/dsh-ref/@deepseek-ai/dsh-host-webserver/README.zh.md`：`register({kind:'exact', path, handler})` 与认证归属。
-- `work/dsh-ref/@deepseek-ai/dsh-client-connection/lib/index.js`：`requestRejection` 的 Host/Origin 栅栏与浏览器认证实现。
+- DSH 0.3 路由认证/Peer 迁移指南：安装目录 `docs/upgrade-guide/v0.2.2-rc.2/connection-page-peer/guide.zh.md`（`ctx.connection.requestRejection` 移除、路由默认 `auth: 'required'`、handler 第三参数 `peer`）；当前 `WebRoute`/Peer 类型以运行版本的 `dsh-host-webserver` / `connection` 服务为准。
 - `work/dsh-ref/@deepseek-ai/dsh-agent-preset/skills/cordis-plugin-development/references/host-plugin.md`：Host 插件导出形式与资源生命周期。
 - `work/dsh-ref/@deepseek-ai/dsh-client-ui-chat/lib/client.js`：`conversation.chat.reasoning.body` slot 与 `renderFactorySlot`（Client 侧使用）。
 - DSH `ctx.llm` / `ctx.web` / `ctx.agents` / `ctx.configEditor` 服务接口：以所用 DSH 版本的实现/类型为准；本插件不依赖特定 DSH 包 import。

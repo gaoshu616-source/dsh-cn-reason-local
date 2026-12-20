@@ -5,8 +5,8 @@
 > 可选能力（均需显式配置/开启）：在设置页按顺序添加 **DSH 提供方模型**（通常是在线 API；凭据由 DSH 管理），以及开启**联网辅助检索**（默认关闭）。
 
 - 仓库：[gaoshu616-source/dsh-cn-reason-local](https://github.com/gaoshu616-source/dsh-cn-reason-local)
-- 适用：DeepSeek Harness **0.2.1-rc.5**（Desktop / Web profile，实测环境；其他版本需自行验证兼容性）
-- 版本：[0.2.1](CHANGELOG.md)；`private: true`，通过 Git 源或本地 link 安装，不发布到 npm
+- 适用：DeepSeek Harness **0.3.0-rc.4**（Desktop / Web profile，实测环境；`engines.dsh = ^0.3.0-rc.4`）
+- 版本：[0.3.0](CHANGELOG.md)；`private: true`，通过 Git 源或本地 link 安装，不发布到 npm
 - 默认翻译链：**LM Studio `gemma-4-12b-it-qat` → Ollama `qwen3.5:0.8b`**（仅本机 loopback）
 - 可选：DSH 已配置的 provider/model；联网辅助检索 `webAssist`（默认 `false`）
 - 目标语言：固定**简体中文**（`zh-CN`）；不提供语种选择
@@ -65,7 +65,7 @@
 - 中文界面：左侧栏 **Plugins（中文界面显示为“插件”）** → 已安装插件 **中文思考 · 本地小模型** → 页面内 **思考过程翻译设置**。
 - English UI：**Plugins** → **Chinese Reasoning · Local Models** → **Reasoning translation settings**。
 
-> 若看不到设置页：确认 DSH 为带插件管理页/设置页的版本（实测 0.2.1-rc.5）；安装后刷新页面；确认 `package.json` 的 `dsh.client.inject` 包含 `@deepseek-ai/dsh-client-ui-plugin-manager` 与 `@deepseek-ai/dsh-client-ui-settings`。设置页注册在 `plugins.bundle.config` 子 slot（key `dsh-cn-reason-local`），不显示在 DSH“设置”里。
+> 若看不到设置页：确认 DSH 为带插件管理页/设置页的版本（实测 0.3.0-rc.4）；安装后刷新页面；确认 `package.json` 的 `dsh.client.inject` 包含 `@deepseek-ai/dsh-client-ui-plugin-manager` 与 `@deepseek-ai/dsh-client-ui-settings`。设置页注册在 `plugins.bundle.config` 子 slot（key `dsh-cn-reason-local`），不显示在 DSH“设置”里。
 
 ### 页面能做什么
 
@@ -356,7 +356,7 @@ ollama serve
 
 ### 安全实现要点
 
-- **认证先于处理**：`POST /translate` 与 `GET/POST /settings` 都先调用 `ctx.connection.requestRejection(req)`（DSH Host/Origin 栅栏 + 浏览器认证）；无 cookie → 401，跨源/伪造 Origin → 403，`connection` 不可用 → 503 fail-closed。不返回 CORS 头。
+- **路由认证 + owner Peer**：两个端点都以 `auth: 'required'` 注册；DSH 0.3 WebServer 在进入 handler 前完成 Host/Origin 校验与浏览器认证，无效凭据被拒绝（401/403），不会触达插件 handler。handler 再检查第三个参数 `peer.principal.kind === 'owner'`，缺失/非 owner → 403 空 body（fail-closed）。不返回 CORS 头。
 - **本地端点仅 loopback**：拒绝带凭据/查询串/片段的 URL；上游请求 `redirect: "error"`、`credentials: "omit"`、`cache: "no-store"`，不跟随重定向。
 - **输入/输出有界**：请求体 ≤ 64 KiB、`text` ≤ 8000 UTF-16、上游响应 ≤ 2 MiB；超限不触达上游。
 - **浏览器不接触模型端口/密钥**：Client 只发同源相对路径；不带 Authorization；不写 `localStorage`/IndexedDB/文件；不使用 `eval`/`innerHTML`。
@@ -371,7 +371,7 @@ ollama serve
 
 ### 环境要求
 
-- DeepSeek Harness **0.2.1-rc.5**（Desktop / Web profile）实测可用；需要带插件管理页与 `configEditor` 的 DSH 版本。无 `engines`/peer 版本约束，其他版本请自行验证。
+- DeepSeek Harness **0.3.0-rc.4**（Desktop / Web profile）实测可用；需要带插件管理页与 `configEditor` 的 DSH 版本。`package.json` 声明 `engines.dsh = ^0.3.0-rc.4`；DSH 0.2.x 不再受本版支持（其 `ctx.connection.requestRejection` 与 0.3 的 `auth`/Peer 准入模型不同）。
 - 运行插件不需要额外 npm 依赖、不需要构建步骤、没有 install/build 脚本（无需 `allowBuilds` 批准）。
 - 仅跑测试时需要 Node ≥20（本机实测 Node v24.21.0；CI 用 Node 24）。
 
@@ -420,7 +420,7 @@ try { Invoke-WebRequest -UseBasicParsing -Uri '<DSH Web 地址>/cn-reason-local/
 
 ## 验证
 
-环境：Windows，DSH 0.2.1-rc.5，Node v24.21.0（DSH 自带 Node），2026-12-18（Asia/Shanghai）。以下命令在插件根目录运行（`npm test` 或 `pnpm test` 运行前 5 项；`npm run test:live` 或 `pnpm run test:live` 运行可选真实本地链路）。
+环境：Windows，DSH 0.3.0-rc.4，Node v24.21.0（DSH 自带 Node），2026-12-20（Asia/Shanghai）兼容性复测（首次验证于 2026-12-18、DSH 0.2.1-rc.5）。以下命令在插件根目录运行（`npm test` 或 `pnpm test` 运行前 5 项；`npm run test:live` 或 `pnpm run test:live` 运行可选真实本地链路）。
 
 ### 自动测试（最终代码复跑）
 
@@ -472,7 +472,7 @@ try { Invoke-WebRequest -UseBasicParsing -Uri '<DSH Web 地址>/cn-reason-local/
 - **`webAssist` 依赖 DSH 搜索提供方**：未配置/无凭据/搜索失败时 `used=false`；账号型提供方依赖 live 会话 agent（历史会话可能失败）；搜索会发送短查询，可能含技术细节；参考块对提示注入只是缓解。
 - **设置页编辑范围有限**：只编辑 `routes` 顺序与 `webAssist`；`totalTimeoutMs`、单路由参数、`probe`、`systemPrompt` 仍在 profile patch 中配置；能力缺失时（`web`/`llm`/`configEditor`）页面会禁用相应操作。
 - **并发**：每个展开的思考 body 内部分片串行；同一页面的多个展开 body 也通过客户端队列逐个请求 Host/模型（避免慢速本地模型排队超时）；不同浏览器页面/标签之间不共享该队列，Host 本身没有全局并发限制。
-- **DSH 内部 API 依赖**：使用 `ctx.webServer.register`、`ctx.connection.requestRejection`、`ctx.slots`/`ctx.locale`、`plugins.bundle.config`、`ctx.llm`、`ctx.web.search`、`ctx.agents`、`ctx.configEditor`、`conversation.chat.reasoning.body` slot 与 `conversation.chat.reasoning.content` Factory；DSH 版本升级可能需适配。包内无 `engines`/peer 约束。
+- **DSH 内部 API 依赖**：使用 `ctx.webServer.register({ auth: 'required' })` + 准入 owner Peer、`ctx.slots`/`ctx.locale`、`plugins.bundle.config`、`ctx.llm`、`ctx.web.search`、`ctx.agents`、`ctx.configEditor`、`conversation.chat.reasoning.body` slot 与 `conversation.chat.reasoning.content` Factory；DSH 版本升级可能需适配。`engines.dsh = ^0.3.0-rc.4`；DSH 0.3 移除了旧 `ctx.connection.requestRejection`。
 - **未在 Linux/macOS 实测**：Host 使用标准 WHATWG/Node 全局对象，不依赖 Windows 专有 API；实测环境为 Windows + Node v24.21.0。CI 在 `ubuntu-latest` 上运行非真实服务测试。
 - **分发**：`private: true`，不发布 npm；无自动更新机制；通过 Git 源或本地 link 安装。
 
@@ -497,7 +497,7 @@ dsh plugin --profile <profile> remove dsh-cn-reason-local
 
 ## 开发与测试
 
-- Host：`host/index.js`（function plugin，`inject=['webServer','connection']`；只 import `./retrieval.js`，其余用 Node 全局对象）；`host/retrieval.js`（纯函数，零 import）。契约与 Config 见 [README-host.md](README-host.md)。
+- Host：`host/index.js`（function plugin，`inject=['webServer']`；路由 `auth: 'required'`，handler 校验准入的 owner Peer；只 import `./retrieval.js`，其余用 Node 全局对象）；`host/retrieval.js`（纯函数，零 import）。契约与 Config 见 [README-host.md](README-host.md)。
 - Client：`client/client.js`（`window.__ModuleLoader__.load` 单文件模块，只 `require("react")`）；slot、props、分片、语言判定、设置页与测试见 [README-client.md](README-client.md)。
 - 运行全部非真实模型测试：
 
@@ -522,7 +522,7 @@ npm run test:live
 
 ```text
 dsh-cn-reason-local/
-├─ package.json              # Bundle/Client 元数据、exports、测试脚本（version 0.2.1；private: true）
+├─ package.json              # Bundle/Client 元数据、exports、测试脚本（version 0.3.0；private: true；engines.dsh 见文件）
 ├─ cordis.patch.yml          # 插入 cn-reason-local 行（name=dsh-cn-reason-local）
 ├─ host/index.js             # Host 路由、设置 API、local/dsh 路由链、探测/超时、webAssist
 ├─ host/retrieval.js         # 纯函数：查询提取 + 不可信参考资料上下文

@@ -9,7 +9,7 @@
 |---|---|
 | `client/client.js` | 浏览器端插件模块：`window.__ModuleLoader__.load({ id, factory })`；locale 字典、样式、思考正文 slot、设置页 slot、语言判定、分片、同源 Host 请求、失败/重试/取消、设置读写与 HMR 恢复。 |
 | `client/test/client-core.test.cjs` | Node 纯逻辑 + 轻量 React harness 测试（**64 项**）：模块契约、语言判定、分片与流式、结果校验、Host 请求（含可选 `sessionId`）、控制器（局部失败/继续/重试/队列）、`apply` 注册、样式、locale、设置纯逻辑/传输/UI（含能力警告、保存恢复）。不联网、不需要安装 DSH。 |
-| `client/test/live-settings-smoke.mjs` | 真实 Host settings handler + 真实 Client 设置传输/恢复逻辑的冒烟（**7 项 PASS**）：临时 loopback 服务 + mock connection/configEditor/discovery；不需要本地模型、不改 profile。 |
+| `client/test/live-settings-smoke.mjs` | 真实 Host settings handler + 真实 Client 设置传输/恢复逻辑的冒烟（**7 项 PASS**）：临时 loopback 服务 + owner Peer/configEditor/discovery 桩；不需要本地模型、不改 profile。 |
 | `client/test/live-host-smoke.mjs` | 可选真实链路冒烟：在临时 loopback 服务上挂真实 `host/index.js` translate handler，`client.js` 发真实同源 POST；需要本机至少一个本地模型服务（Ollama/LM Studio）。不在 CI 中运行。 |
 | `README-client.md` | 本文件。 |
 
@@ -345,7 +345,7 @@ node --test client/test/client-core.test.cjs
 node client/test/live-settings-smoke.mjs
 ```
 
-该脚本在 `127.0.0.1:0` 临时服务上挂真实 `createSettingsHandler`（mock connection 栅栏、内存 config editor、注入 discovery 列表），由真实 `client.js` 的 `fetchSettings`/`postSettings`/`saveSettingsWithRecovery` 驱动。**不安装插件、不需要本地模型、不访问外部网络。** 结果：
+该脚本在 `127.0.0.1:0` 临时服务上挂真实 `createSettingsHandler`（临时 owner Peer、内存 config editor、注入 discovery 列表），由真实 `client.js` 的 `fetchSettings`/`postSettings`/`saveSettingsWithRecovery` 驱动。**不安装插件、不需要本地模型、不访问外部网络。** 结果：
 
 ```text
 PASS 1: fetchSettings GET normalizes real Host data; apiKey omitted
@@ -364,7 +364,7 @@ live-settings-smoke: OK
 node client/test/live-host-smoke.mjs
 ```
 
-用真实 `host/index.js` translate handler 与真实 `client.js` 发出同源 POST；mock connection 允许/403 两种场景。本次运行（本机 Ollama 可用、LM Studio 未运行）输出：`provider=ollama, model=qwen3.5:0.8b`、`elapsedMs≈119`；403 栅栏映射 `http-403`；`live-host-smoke: OK`。
+用真实 `host/index.js` translate handler 与真实 `client.js` 发出同源 POST；以临时 owner Peer（允许）与无 Peer（403）两种场景模拟 DSH 0.3 准入结果。本次运行（本机 Ollama 可用、LM Studio 未运行）输出：`provider=ollama, model=qwen3.5:0.8b`、`elapsedMs≈117`；无 Peer 拒绝映射 `http-403`；`live-host-smoke: OK`。
 
 ### 12.5 真实 DSH Web 测试 profile（2026-12-18）
 

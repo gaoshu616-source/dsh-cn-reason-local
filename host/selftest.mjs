@@ -6,7 +6,7 @@
  *
  * Covers:
  *  - pure config/endpoint/request/output helpers;
- *  - the real HTTP route handler behind a mock `ctx.webServer`/`ctx.connection`,
+ *  - the real HTTP route handler behind a mock `ctx.webServer` + DSH 0.3 Peer,
  *    with mock loopback upstreams simulating LM Studio (`/v1/chat/completions`,
  *    `/v1/models`) and Ollama (`/api/chat`, `/api/tags`);
  *  - the real local chain against LM Studio / Ollama when they are reachable.
@@ -204,18 +204,23 @@ async function freePort() {
   return port;
 }
 
+/** Minimal DSH 0.3 Peer supplied to route handlers after WebServer admission. */
+const OWNER_PEER = Object.freeze({ principal: Object.freeze({ kind: 'owner' }) });
+
 /**
  * Start a real HTTP server backed by the plugin's registered route handler,
- * using a minimal mock of Cordis `ctx.webServer` / `ctx.connection` / `ctx.logger`.
+ * using a minimal mock of Cordis `ctx.webServer` / `ctx.logger`.
+ *
+ * DSH 0.3 passes the admitted Peer as the handler's third argument. By default
+ * this harness passes an owner Peer; `options.peerFor(req)` can return another
+ * Peer (or undefined) to exercise the handler's owner-only fence.
  */
 async function startPlugin(configOverrides, options = {}) {
   const logs = [];
   const routes = [];
-  const connection = options.connection ?? {
-    requestRejection(req) {
-      return typeof options.requestRejection === 'function' ? options.requestRejection(req) : undefined;
-    },
-  };
+  const peerFor = typeof options.peerFor === 'function'
+    ? options.peerFor
+    : () => (Object.prototype.hasOwnProperty.call(options, 'peer') ? options.peer : OWNER_PEER);
   const ctx = {
     webServer: {
       register(route) {
@@ -226,7 +231,6 @@ async function startPlugin(configOverrides, options = {}) {
         };
       },
     },
-    connection,
     effect(fn) {
       return fn();
     },
@@ -242,7 +246,7 @@ async function startPlugin(configOverrides, options = {}) {
       pathname = new URL(req.url, 'http://localhost').pathname;
     } catch {}
     if (route !== undefined && pathname === route.path) {
-      Promise.resolve(route.handler(req, res)).catch(() => {
+      Promise.resolve(route.handler(req, res, peerFor(req))).catch(() => {
         if (!res.writableEnded) {
           res.statusCode = 500;
           res.end();
@@ -919,44 +923,41 @@ test('method and content-type guards: 405 + Allow, 415, no upstream traffic', as
   });
 });
 
-test('connection trust fence: 401/403 before method/body handling, missing connection -> 503, no upstream traffic', async () => {
+test('DSH 0.3 route admission: routes require auth; handlers reject missing/non-owner Peers with 403 before method/body handling and contact no upstream', async () => {
   await withMocks(async ({ lm, ol, lmInfo, olInfo }) => {
     const config = makeMockConfig(lmInfo.port, olInfo.port);
-    const requestRejection = (req) => {
-      if (req.headers['x-test-deny'] === '401') return 401;
-      if (req.headers['x-test-deny'] === '403') return 403;
+    const ownerPeer = { principal: { kind: 'owner' } };
+    const peerFor = (req) => {
+      if (req.headers['x-test-peer'] === 'owner') return ownerPeer;
+      if (req.headers['x-test-peer'] === 'other') return { principal: { kind: 'other' } };
       return undefined;
     };
     await withPlugin(
       config,
       async (plugin) => {
-        const deniedGet = await call(plugin, { method: 'GET', headers: { 'x-test-deny': '401' } });
-        assert.equal(deniedGet.status, 401);
-        assert.equal(deniedGet.text, '', 'rejection mirrors the official route: empty body');
-        const deniedPost = await call(plugin, { headers: { 'x-test-deny': '403' }, body: { text: EN } });
-        assert.equal(deniedPost.status, 403);
-        assert.equal(deniedPost.text, '');
+        assert.equal(plugin.routes.length, 2, 'both plugin routes are registered');
+        assert.deepEqual(plugin.routes.map((route) => route.auth), ['required', 'required']);
+
+        const noPeerGet = await call(plugin, { method: 'GET' });
+        assert.equal(noPeerGet.status, 403);
+        assert.equal(noPeerGet.text, '', 'owner-only rejection has an empty body');
+        const otherPost = await call(plugin, { headers: { 'x-test-peer': 'other' }, body: { text: EN } });
+        assert.equal(otherPost.status, 403);
+        assert.equal(otherPost.text, '');
         assert.equal(posts(lm).length, 0, 'denied request must not reach the upstream');
         assert.equal(gets(lm).length, 0);
         assert.equal(posts(ol).length, 0);
 
-        const allowed = await call(plugin, { body: { text: EN } });
+        const ownerGet = await call(plugin, { method: 'GET', headers: { 'x-test-peer': 'owner' } });
+        assert.equal(ownerGet.status, 405, 'an owner Peer passes the fence and reaches method handling');
+        assert.equal(ownerGet.headers.get('allow'), 'POST');
+
+        const allowed = await call(plugin, { headers: { 'x-test-peer': 'owner' }, body: { text: EN } });
         assert.equal(allowed.status, 200);
         assert.equal(allowed.json.provider, 'lmstudio');
       },
-      { requestRejection },
+      { peerFor },
     );
-
-    const postsBefore = posts(lm).length;
-    const noConnection = await startPlugin(config, { connection: {} });
-    try {
-      const res = await call(noConnection, { body: { text: EN } });
-      assert.equal(res.status, 503);
-      assert.equal(res.text, '');
-      assert.equal(posts(lm).length, postsBefore, 'missing connection service must fail closed before any upstream call');
-    } finally {
-      await noConnection.close();
-    }
   });
 });
 

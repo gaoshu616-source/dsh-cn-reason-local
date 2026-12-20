@@ -4,9 +4,10 @@
  * A same-origin, authenticated HTTP proxy that translates reasoning text into
  * Simplified Chinese. The browser runs on `dsh-app://app` in Desktop, and the
  * local inference servers reject cross-origin preflights from that origin, so
- * the Client cannot call `127.0.0.1` directly. This Host sits behind the
- * DSH connection trust fence (Host/Origin check + browser authentication,
- * `ctx.connection.requestRejection`).
+ * the Client cannot call `127.0.0.1` directly. Both routes are registered with
+ * `auth: 'required'`, so the DSH WebServer admits only authenticated Peers;
+ * the handlers additionally require the owner Peer (DSH 0.3 removed
+ * `ctx.connection.requestRejection`; admission now happens before the handler).
  *
  * Routes are ordered and user-selectable:
  * - `kind: 'local'` (default for legacy rows): direct HTTP to a loopback-only
@@ -24,7 +25,7 @@
  * - The Host reads only global Node/WHATWG APIs plus one local pure helper
  *   module (./retrieval.js); no third-party or DSH package imports are needed
  *   for the linked checkout to load.
- * - Fail closed: no connection service -> 503; non-loopback local route ->
+ * - Fail closed: non-owner/missing Peer -> 403; non-loopback local route ->
  *   skipped; redirects -> not followed; request text is never logged/stored.
  * - Smallest-first local default chain:
  *     lmstudio/gemma-4-12b-it-qat (15 s) -> ollama/qwen3.5:0.8b (15 s)
@@ -40,8 +41,8 @@ import { extractSearchQueries, buildRetrievalContext } from './retrieval.js';
 /** Cordis function-plugin name. */
 export const name = 'cn-reason-local';
 
-/** The route carrier and the trust fence guarding the routes. */
-export const inject = ['webServer', 'connection'];
+/** WebServer carries the routes and enforces route authentication. */
+export const inject = ['webServer'];
 
 /** Translation route path; keep in sync with the Client and README-host.md. */
 export const ROUTE_PATH = '/cn-reason-local/translate';
@@ -1256,14 +1257,29 @@ export async function translateText(text, config, signal = new AbortController()
 // ---------------------------------------------------------------------------
 
 /**
+ * Routes are registered with `auth: 'required'`; the WebServer admits the
+ * request and passes the resulting Peer as the handler's third argument.
+ * These plugin routes are owner-only: a missing or non-owner Peer is rejected.
+ * @param {any} peer
+ */
+function isOwnerPeer(peer) {
+  return (
+    peer !== undefined &&
+    peer !== null &&
+    peer.principal !== undefined &&
+    peer.principal !== null &&
+    peer.principal.kind === 'owner'
+  );
+}
+
+/**
  * Create the HTTP handler for `POST /cn-reason-local/translate`.
  * @param {object} config - normalized config (from `normalizeConfig`)
- * @param {{ getConnection?: () => any, logger?: any, getLlm?: () => any, getWeb?: () => any, getAgents?: () => any }} [deps]
- * @returns {(req: any, res: any) => Promise<void>}
+ * @param {{ logger?: any, getLlm?: () => any, getWeb?: () => any, getAgents?: () => any }} [deps]
+ * @returns {(req: any, res: any, peer?: any) => Promise<void>}
  */
 export function createTranslateHandler(config, deps = {}) {
   const logger = deps.logger;
-  const getConnection = deps.getConnection;
   const getLlm = deps.getLlm;
   const getWeb = deps.getWeb;
   const getAgents = deps.getAgents;
@@ -1285,33 +1301,15 @@ export function createTranslateHandler(config, deps = {}) {
     }
   };
 
-  /** Answer an untrusted/unauthenticated request; true when rejected. Fail closed. */
-  const rejected = (req, res) => {
-    let connection;
-    try {
-      connection = typeof getConnection === 'function' ? getConnection() : undefined;
-    } catch {
-      connection = undefined;
-    }
-    if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
-      res.statusCode = 503;
+  return async function translateHandler(req, res, peer) {
+    // DSH 0.3 admission happens in the WebServer before this handler (route
+    // `auth: 'required'`). Handlers that manage their own response still must
+    // require the owner Peer, so a non-owner admitted Peer cannot invoke it.
+    if (!isOwnerPeer(peer)) {
+      res.statusCode = 403;
       res.end();
-      return true;
+      return;
     }
-    let rejection;
-    try {
-      rejection = connection.requestRejection(req);
-    } catch {
-      rejection = 403;
-    }
-    if (rejection === undefined || rejection === null || rejection === false) return false;
-    res.statusCode = typeof rejection === 'number' ? rejection : 403;
-    res.end();
-    return true;
-  };
-
-  return async function translateHandler(req, res) {
-    if (rejected(req, res)) return;
     if (req.method !== 'POST') {
       sendMethodNotAllowed(res, 'POST');
       return;
@@ -1693,11 +1691,10 @@ function serviceValue(getter) {
  * in the profile patch. The saved write may trigger a Host hot reload, in
  * which case the old request can be dropped; the Client re-reads afterwards.
  * @param {object} config - normalized config
- * @param {{ getConnection?: () => any, logger?: any, getLlm?: () => any, getWeb?: () => any, getConfigEditor?: () => any, getEntry?: () => any }} [deps]
+ * @param {{ logger?: any, getLlm?: () => any, getWeb?: () => any, getConfigEditor?: () => any, getEntry?: () => any }} [deps]
  */
 export function createSettingsHandler(config, deps = {}) {
   const logger = deps.logger;
-  const getConnection = deps.getConnection;
   const getLlm = deps.getLlm;
   const getWeb = deps.getWeb;
   const getConfigEditor = deps.getConfigEditor;
@@ -1713,30 +1710,6 @@ export function createSettingsHandler(config, deps = {}) {
     }
   };
 
-  const rejected = (req, res) => {
-    let connection;
-    try {
-      connection = typeof getConnection === 'function' ? getConnection() : undefined;
-    } catch {
-      connection = undefined;
-    }
-    if (connection === undefined || connection === null || typeof connection.requestRejection !== 'function') {
-      res.statusCode = 503;
-      res.end();
-      return true;
-    }
-    let rejection;
-    try {
-      rejection = connection.requestRejection(req);
-    } catch {
-      rejection = 403;
-    }
-    if (rejection === undefined || rejection === null || rejection === false) return false;
-    res.statusCode = typeof rejection === 'number' ? rejection : 403;
-    res.end();
-    return true;
-  };
-
   const capabilities = () => {
     const llm = serviceValue(getLlm);
     const web = serviceValue(getWeb);
@@ -1749,8 +1722,12 @@ export function createSettingsHandler(config, deps = {}) {
     };
   };
 
-  return async function settingsHandler(req, res) {
-    if (rejected(req, res)) return;
+  return async function settingsHandler(req, res, peer) {
+    if (!isOwnerPeer(peer)) {
+      res.statusCode = 403;
+      res.end();
+      return;
+    }
     if (req.method === 'GET') {
       try {
         const [local, dsh] = await Promise.all([
@@ -1891,14 +1868,12 @@ export function apply(ctx, config) {
   };
 
   const translateHandler = createTranslateHandler(normalized, {
-    getConnection: () => serviceOf(ctx, 'connection'),
     logger,
     getLlm,
     getWeb,
     getAgents,
   });
   const settingsHandler = createSettingsHandler(normalized, {
-    getConnection: () => serviceOf(ctx, 'connection'),
     logger,
     getLlm,
     getWeb,
@@ -1906,12 +1881,15 @@ export function apply(ctx, config) {
     getEntry,
   });
 
+  // DSH 0.3: routes require authentication by default; be explicit. The
+  // WebServer admits the request and hands the Peer to the handler, which
+  // enforces owner-only access.
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, handler: translateHandler }),
+    () => ctx.webServer.register({ kind: 'exact', path: ROUTE_PATH, auth: 'required', handler: translateHandler }),
     `cn-reason-local: POST ${ROUTE_PATH}`,
   );
   ctx.effect(
-    () => ctx.webServer.register({ kind: 'exact', path: SETTINGS_PATH, handler: settingsHandler }),
+    () => ctx.webServer.register({ kind: 'exact', path: SETTINGS_PATH, auth: 'required', handler: settingsHandler }),
     `cn-reason-local: GET/POST ${SETTINGS_PATH}`,
   );
 }

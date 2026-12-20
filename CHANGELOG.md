@@ -2,6 +2,30 @@
 
 本文件记录 `dsh-cn-reason-local` 的主要变更。版本号与 [package.json](package.json) 一致；本项目不发布到 npm，通过仓库/Git 源或本地 link 安装。
 
+## [0.3.0] — 2026-12-20
+
+适配 DSH **0.3.0-rc.4**；修复 DSH 自动升级后所有翻译请求在到达模型前就被旧认证栅栏判为 503 的问题。
+
+### Fixed
+
+- **DSH 0.3 路由认证迁移**：DSH 0.3 移除了 `ctx.connection.requestRejection`、`connection` 服务注入与 `BrowserAuth`。旧 Host handler 因 `connection.requestRejection` 不存在而把每个请求都回 `503`，且不触达上游模型，表现为“升级后直接不能翻译”。
+  - 两个路由现在以 `auth: 'required'` 注册；DSH 0.3 WebServer 在进入 handler 前完成 Host/Origin 与浏览器认证，并把准入 `Peer` 作为第三个参数传入。
+  - handler 只接受 `peer.principal.kind === 'owner'`；Peer 缺失/非 owner 在方法/Content-Type/body 校验前返回 403 空 body。`inject` 缩减为 `['webServer']`。
+  - 未改变任何本地模型路由；`index-translate:9b@11435`、超时/队列/局部失败逻辑保持 0.2.1 的行为。
+- **测试/冒烟迁移**：Host 自测与 settings/live-host/live-settings 冒烟改为 owner/non-owner Peer 模型，并断言路由的 `auth: 'required'` 与缺失/非 owner Peer 的 403；27/9/43/64 与 7/7 全部通过。
+
+### Changed
+
+- `package.json` 增加 `"engines": { "dsh": "^0.3.0-rc.4" }`；版本 0.2.1 → **0.3.0**。
+- **DSH 0.2.x 不再受支持**（其 `ctx.connection.requestRejection` 与 DSH 0.3 的 `auth`/`Peer` 模型不兼容）。文档、安全模型与测试说明同步到 DSH 0.3.0-rc.4。
+- 路由认证文档更新：未认证由 DSH WebServer 拒绝（401/403）；handler 的 owner Peer 检查单独返回 403；旧 `connection` 不可用 503 路径移除。
+
+### Verification
+
+- `node host/selftest.mjs` 27/27；`host/settings.test.mjs` 9/9；`host/retrieval.test.mjs` 43/43；`client/test/client-core.test.cjs` 64/64；`client/test/live-settings-smoke.mjs` 7/7；`client/test/live-host-smoke.mjs` 通过（真实 Ollama 0.8B 翻译成功 + 非 owner 403 映射 `http-403`）。
+- 运行中的 DSH 0.3.0-rc.4：`dsh-cn-reason-local` 插件行为 `fiberPhase=active`；`conversation.chat.reasoning.body` slot 的 priority 50 occupant 为 active。通过修改 profile 触发一次 HMR 重组合后，链接包 `host/index.js` 与 `package.json` 被重新加载。
+- 说明：DSH 自动升级后用户可见 UI 仍保留旧页面状态；刷新页面/重试后由 DSH 0.3 的 WebServer 验证新认证路径。
+
 ## [0.2.1] — 2026-12-20
 
 修复“长思考翻译到一半就整段回退原文”的失败处理，并改善慢速本地模型下的请求排队。
